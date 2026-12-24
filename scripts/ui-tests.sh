@@ -10,6 +10,12 @@ trap 'kill $(cat "$ROOT"/server/var/api.pid "$ROOT"/server/var/proxy.pid)' EXIT
 cd apps/ios
 xcodegen generate
 rm -rf build/tests.xcresult build/attachments build/screenshots
+# A simulator that just started builds its photo library on first use, and the picker shows only
+# "Loading..." until that is done. Opening Photos once gets it over with before the tests.
+xcrun simctl bootstatus "$SIM" -b
+xcrun simctl launch "$SIM" com.apple.mobileslideshow
+sleep 45
+xcrun simctl terminate "$SIM" com.apple.mobileslideshow
 status=0
 xcodebuild test -project ShelfCase.xcodeproj -scheme ShelfCase -destination "platform=iOS Simulator,name=$SIM" \
   -resultBundlePath build/tests.xcresult CODE_SIGNING_ALLOWED=NO || status=$?

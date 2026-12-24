@@ -24,6 +24,8 @@ final class FlowTests: XCTestCase {
     func testAddItemWithPhotoFromTheLibrary() throws {
         app.buttons["Add"].tap()
         app.buttons["Choose from library"].tap()
+        // A query while the picker is still loading can block until it times out, which fails the test.
+        sleep(10)
         // Photos are labelled "Photo, <date>". The placeholder icons behind the picker are just "Photo".
         let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo, '")).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 60))
