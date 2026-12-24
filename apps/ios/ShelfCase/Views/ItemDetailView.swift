@@ -372,7 +372,7 @@ struct ProposeTradeSheet: View {
         try? modelContext.save()
 
         do {
-            try await environment.trades.propose(trade)
+            _ = try await environment.trades.propose(trade)
             dismiss()
         } catch {
             modelContext.delete(entity)
