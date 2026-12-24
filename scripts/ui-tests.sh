@@ -4,8 +4,9 @@
 set -euo pipefail
 SIM="${1:?simulator name}"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+ROOT="$PWD"
 ./scripts/start-api.sh
-trap 'kill $(cat server/var/api.pid server/var/proxy.pid)' EXIT
+trap 'kill $(cat "$ROOT"/server/var/api.pid "$ROOT"/server/var/proxy.pid)' EXIT
 cd apps/ios
 xcodegen generate
 rm -rf build/tests.xcresult build/attachments build/screenshots

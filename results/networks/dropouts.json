@@ -1,0 +1,16 @@
+{
+    "conflicts": 0,
+    "differentOnAPhone": 0,
+    "failedSyncs": 0,
+    "finished": true,
+    "itemsCreated": 29,
+    "itemsOnServer": 22,
+    "liveItems": 22,
+    "lostOrWrong": 0,
+    "network": "dropouts",
+    "retries": 10,
+    "seconds": 60,
+    "syncP50Ms": 30416,
+    "syncP95Ms": 79090,
+    "syncs": 11
+}

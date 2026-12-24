@@ -205,9 +205,9 @@ struct ThumbnailView: View {
 
     var body: some View {
         if let path, let image = LocalImageStore.loadImage(relativePath: path) {
-            image
-                .resizable()
-                .aspectRatio(contentMode: .fill)
+            // As an overlay the photo fills the space it gets. On its own it would widen the card.
+            Color.clear
+                .overlay { image.resizable().aspectRatio(contentMode: .fill) }
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         } else {
             Image(systemName: "photo")
