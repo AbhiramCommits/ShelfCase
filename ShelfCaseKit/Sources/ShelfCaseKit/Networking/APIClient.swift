@@ -16,6 +16,8 @@ public enum APIClientError: Error, Equatable, Sendable {
     case decoding(String)
     /// `409` carrying the server's current copy of the row.
     case conflict(serverItem: CollectibleItem)
+    /// The item belongs to someone else now, for example after a trade.
+    case notOwner(serverItem: CollectibleItem)
     case unauthorized
     /// The caller supplied a payload the client refuses to send.
     case invalidRequest(String)
@@ -27,7 +29,7 @@ public enum APIClientError: Error, Equatable, Sendable {
             return true
         case .http(let status, _):
             return status == 408 || status == 429 || (500..<600).contains(status)
-        case .decoding, .conflict, .unauthorized, .invalidRequest:
+        case .decoding, .conflict, .notOwner, .unauthorized, .invalidRequest:
             return false
         }
     }
@@ -39,6 +41,7 @@ public enum APIClientError: Error, Equatable, Sendable {
         case .http(let status, _): return "http:\(status)"
         case .decoding(let message): return "decoding:\(message)"
         case .conflict: return "conflict"
+        case .notOwner: return "not owner"
         case .unauthorized: return "unauthorized"
         case .invalidRequest(let message): return "invalidRequest:\(message)"
         }
@@ -467,6 +470,9 @@ public final class URLSessionAPIClient: ShelfCaseAPI, APIClientMetricsReporting,
                 throw APIClientError.decoding("\(error)")
             }
         case 401, 403:
+            if let envelope = try? decoder.decode(ConflictEnvelope.self, from: response.body) {
+                throw APIClientError.notOwner(serverItem: envelope.error.details.serverItem)
+            }
             throw APIClientError.unauthorized
         case 409:
             noteConflict()

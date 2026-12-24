@@ -108,3 +108,24 @@ CREATE TABLE IF NOT EXISTS request_log (
 );
 
 CREATE INDEX IF NOT EXISTS request_log_created_idx ON request_log (created_at);
+
+-- ------------------------------------------------------- change ordering ---
+-- A transaction draws its change_seq before it commits, so a higher number can
+-- become visible first and a client would move its cursor past the lower one.
+-- Every writer holds this lock until it commits. A reader takes it exclusively
+-- for a moment to learn a number below which nothing is still uncommitted
+-- (see `stableSequence` in src/db.ts).
+CREATE OR REPLACE FUNCTION hold_change_lock() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock_shared(4021);
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE TRIGGER items_change_lock BEFORE INSERT OR UPDATE ON items
+    FOR EACH STATEMENT EXECUTE FUNCTION hold_change_lock();
+CREATE OR REPLACE TRIGGER price_observations_change_lock BEFORE INSERT OR UPDATE ON price_observations
+    FOR EACH STATEMENT EXECUTE FUNCTION hold_change_lock();
+CREATE OR REPLACE TRIGGER trades_change_lock BEFORE INSERT OR UPDATE ON trades
+    FOR EACH STATEMENT EXECUTE FUNCTION hold_change_lock();
+CREATE OR REPLACE TRIGGER wishlist_entries_change_lock BEFORE INSERT OR UPDATE ON wishlist_entries
+    FOR EACH STATEMENT EXECUTE FUNCTION hold_change_lock();

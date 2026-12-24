@@ -50,6 +50,24 @@ async function assertOwned(client: PoolClient, itemIds: string[], ownerId: strin
   }
 }
 
+async function assertStillOwned(
+  client: PoolClient,
+  expected: Array<{ itemId: string; ownerId: string }>,
+): Promise<void> {
+  // One ordered lock for both sides, so two trades with the same items cannot deadlock.
+  const { rows } = await client.query<Pick<ItemRow, "id" | "owner_user_id" | "is_deleted">>(
+    `SELECT id, owner_user_id, is_deleted FROM items WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+    [expected.map((entry) => entry.itemId)],
+  );
+  const current = new Map(rows.map((row) => [row.id, row]));
+  for (const { itemId, ownerId } of expected) {
+    const row = current.get(itemId);
+    if (!row || row.is_deleted || row.owner_user_id !== ownerId) {
+      throw ApiError.conflict("An item in this trade is no longer available");
+    }
+  }
+}
+
 export function tradesRouter(): Router {
   const router = Router();
 
@@ -178,6 +196,12 @@ export function tradesRouter(): Router {
         );
         const offered = links.rows.filter((row) => row.side === "offered").map((row) => row.item_id);
         const requested = links.rows.filter((row) => row.side === "requested").map((row) => row.item_id);
+
+        // The items may have changed hands or been deleted since the offer was made.
+        await assertStillOwned(client, [
+          ...offered.map((itemId) => ({ itemId, ownerId: trade.proposer_user_id })),
+          ...requested.map((itemId) => ({ itemId, ownerId: trade.receiver_user_id })),
+        ]);
 
         // Both legs inside the same transaction: a partial swap is impossible.
         const swappedToReceiver = await transferOwnership(client, offered, trade.receiver_user_id);

@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { pool } from "../db.js";
-import { formatCursor, parseCursor } from "../cursor.js";
+import { pool, stableSequence } from "../db.js";
+import { EPOCH, formatCursor, parseCursor } from "../cursor.js";
 import { ApiError } from "../errors.js";
 import { logger } from "../logger.js";
 import {
@@ -82,10 +82,15 @@ export function syncRouter(): Router {
       const cursor = parseCursor(query.since);
       const limit = query.limit;
 
+      const stable = await stableSequence();
+
+      // $1 page size, $2 newest safe change, $3 where the client stopped, $4 the caller (private tables only)
       const seqFilter = (table: string, timeColumn: string): { clause: string; params: unknown[] } => {
-        if (cursor.seq > 0) return { clause: `${table}.change_seq > $1`, params: [cursor.seq, limit] };
-        if (cursor.updatedAt) return { clause: `${table}.${timeColumn} > $1`, params: [cursor.updatedAt, limit] };
-        return { clause: "true", params: [limit] };
+        const upToStable = `${table}.change_seq <= $2`;
+        if (cursor.seq === 0 && cursor.updatedAt && cursor.updatedAt !== EPOCH) {
+          return { clause: `${upToStable} AND ${table}.${timeColumn} > $3`, params: [limit, stable, cursor.updatedAt] };
+        }
+        return { clause: `${upToStable} AND ${table}.change_seq > $3`, params: [limit, stable, cursor.seq] };
       };
 
       const itemsFilter = seqFilter("i", "updated_at");
@@ -95,11 +100,11 @@ export function syncRouter(): Router {
 
       const [items, observations, trades, wishlist] = await Promise.all([
         pool.query<ItemRow>(
-          `SELECT i.* FROM items i WHERE ${itemsFilter.clause} ORDER BY i.change_seq ASC LIMIT $${itemsFilter.params.length}`,
+          `SELECT i.* FROM items i WHERE ${itemsFilter.clause} ORDER BY i.change_seq ASC LIMIT $1`,
           itemsFilter.params,
         ),
         pool.query<ObservationRow>(
-          `SELECT po.* FROM price_observations po WHERE ${observationsFilter.clause} ORDER BY po.change_seq ASC LIMIT $${observationsFilter.params.length}`,
+          `SELECT po.* FROM price_observations po WHERE ${observationsFilter.clause} ORDER BY po.change_seq ASC LIMIT $1`,
           observationsFilter.params,
         ),
         pool.query<TradeRow>(
@@ -108,34 +113,33 @@ export function syncRouter(): Router {
                   COALESCE(array_agg(ti.item_id::text) FILTER (WHERE ti.side = 'requested'), '{}') AS requested_item_ids
              FROM trades t
              LEFT JOIN trade_items ti ON ti.trade_id = t.id
-            WHERE ${tradesFilter.clause}
+            WHERE ${tradesFilter.clause} AND $4 IN (t.proposer_user_id, t.receiver_user_id)
             GROUP BY t.id
             ORDER BY t.change_seq ASC
-            LIMIT $${tradesFilter.params.length}`,
-          tradesFilter.params,
+            LIMIT $1`,
+          [...tradesFilter.params, req.userId],
         ),
         pool.query<WishlistRow>(
-          `SELECT we.* FROM wishlist_entries we WHERE ${wishlistFilter.clause} ORDER BY we.change_seq ASC LIMIT $${wishlistFilter.params.length}`,
-          wishlistFilter.params,
+          `SELECT we.* FROM wishlist_entries we WHERE ${wishlistFilter.clause} AND we.user_id = $4 ORDER BY we.change_seq ASC LIMIT $1`,
+          [...wishlistFilter.params, req.userId],
         ),
       ]);
 
-      const seqs = [
-        ...items.rows.map((row) => Number(row.change_seq)),
-        ...observations.rows.map((row) => Number(row.change_seq)),
-        ...trades.rows.map((row) => Number(row.change_seq)),
-        ...wishlist.rows.map((row) => Number(row.change_seq)),
-      ];
-      const maxSeq = seqs.length === 0 ? cursor.seq : Math.max(...seqs);
-
-      const hasMore = [items, observations, trades, wishlist].some((result) => result.rows.length === limit);
+      // A full table may have more rows. Nothing after its last row may be sent yet, or the
+      // cursor would jump over the rest.
+      const last = [items, observations, trades, wishlist]
+        .filter((result) => result.rows.length === limit)
+        .map((result) => Number(result.rows[result.rows.length - 1]!.change_seq));
+      const hasMore = last.length > 0;
+      const upTo = hasMore ? Math.min(...last) : Math.max(stable, cursor.seq);
+      const inPage = (row: { change_seq: string | number }): boolean => Number(row.change_seq) <= upTo;
 
       res.json({
-        items: items.rows.map(toItemDto),
-        observations: observations.rows.map(toObservationDto),
-        trades: trades.rows.map(toTradeDto),
-        wishlistEntries: wishlist.rows.map(toWishlistDto),
-        nextCursor: formatCursor(null, maxSeq),
+        items: items.rows.filter(inPage).map(toItemDto),
+        observations: observations.rows.filter(inPage).map(toObservationDto),
+        trades: trades.rows.filter(inPage).map(toTradeDto),
+        wishlistEntries: wishlist.rows.filter(inPage).map(toWishlistDto),
+        nextCursor: formatCursor(null, upTo),
         hasMore,
       });
     } catch (error) {
@@ -174,7 +178,7 @@ async function applyChange(
       if (change.op === "update") {
         const parsed = itemPatchSchema.parse(change.payload);
         const { version: _ignored, ...fields } = parsed;
-        const result = await patchItem(pool, change.id, change.baseVersion, fields);
+        const result = await patchItem(pool, userId, change.id, change.baseVersion, fields);
         if (!result.row) {
           return { ...base, status: "error", code: "NOT_FOUND", message: `No item ${change.id}` };
         }
@@ -188,7 +192,7 @@ async function applyChange(
         }
         return { ...base, status: "applied", serverItem: toItemDto(result.row), serverVersion: result.row.version };
       }
-      const deleted = await softDeleteItem(pool, change.id);
+      const deleted = await softDeleteItem(pool, userId, change.id);
       if (!deleted) return { ...base, status: "error", code: "NOT_FOUND", message: `No item ${change.id}` };
       return { ...base, status: "applied", serverItem: toItemDto(deleted), serverVersion: deleted.version };
     }

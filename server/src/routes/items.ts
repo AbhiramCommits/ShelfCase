@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
-import { pool } from "../db.js";
+import { pool, stableSequence } from "../db.js";
 import { parseCursor, advanceCursor } from "../cursor.js";
 import { ApiError } from "../errors.js";
 import { toItemDto, toObservationDto, type ItemRow, type ObservationRow } from "../mappers.js";
 import { itemsQuerySchema, itemCreateSchema, itemPatchSchema, observationCreateSchema } from "../schemas.js";
-import { insertItem, patchItem, softDeleteItem } from "../services/items.js";
+import { insertItem, notOwner, patchItem, softDeleteItem } from "../services/items.js";
 import { findWishlistMatches } from "../services/wishlist.js";
 
 export function itemsRouter(): Router {
@@ -18,8 +18,8 @@ export function itemsRouter(): Router {
       const query = itemsQuerySchema.parse(req.query);
       const cursor = parseCursor(query.since);
 
-      const where: string[] = [];
-      const params: unknown[] = [];
+      const where: string[] = ["i.change_seq <= $1"];
+      const params: unknown[] = [await stableSequence()];
 
       // A composite cursor filters on `change_seq` only: sequence numbers are
       // allocated before commit, so re-applying the wall-clock filter could skip
@@ -53,7 +53,7 @@ export function itemsRouter(): Router {
 
       const { rows } = await pool.query<ItemRow>(
         `SELECT i.* FROM items i
-         ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+         WHERE ${where.join(" AND ")}
          ORDER BY i.change_seq ASC
          LIMIT $${limitIdx}`,
         params,
@@ -109,7 +109,7 @@ export function itemsRouter(): Router {
       const body = itemPatchSchema.parse(req.body);
       const { version, ...fields } = body;
 
-      const result = await patchItem(pool, id, version, fields);
+      const result = await patchItem(pool, req.userId, id, version, fields);
 
       if (result.conflict) {
         if (!result.row) throw ApiError.notFound(`No item ${id}`);
@@ -137,11 +137,13 @@ export function itemsRouter(): Router {
       const current = rows[0];
       if (!current) throw ApiError.notFound(`No item ${id}`);
 
+      if (current.owner_user_id !== req.userId) throw notOwner(current);
+
       if (version !== undefined && version < current.version) {
         throw ApiError.conflict(`Item ${id} has moved on`, { serverItem: toItemDto(current) });
       }
 
-      const deleted = await softDeleteItem(pool, id);
+      const deleted = await softDeleteItem(pool, req.userId, id);
       if (!deleted) throw ApiError.notFound(`No item ${id}`);
       res.json({ item: toItemDto(deleted) });
     } catch (error) {
