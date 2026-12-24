@@ -78,6 +78,15 @@ export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>)
   }
 }
 
+/** The highest `change_seq` for which no lower one can still be committed later. */
+export async function stableSequence(): Promise<number> {
+  return withTransaction(async (client) => {
+    await client.query(`SELECT pg_advisory_xact_lock(4021)`);
+    const { rows } = await client.query<{ last_value: string }>(`SELECT last_value FROM change_seq`);
+    return Number(rows[0]!.last_value);
+  });
+}
+
 export async function closePool(): Promise<void> {
   await pool.end();
 }

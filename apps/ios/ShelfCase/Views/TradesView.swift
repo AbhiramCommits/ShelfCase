@@ -20,10 +20,6 @@ struct TradesView: View {
         case outgoing = "Outgoing"
     }
 
-    private var currentUserId: UUID {
-        UUID(uuidString: UserIdentity.currentUserId) ?? UUID()
-    }
-
     var body: some View {
         NavigationStack {
             List {
@@ -70,8 +66,8 @@ struct TradesView: View {
     private var filtered: [TradeEntity] {
         trades.filter { trade in
             role == .incoming
-                ? trade.receiverUserId == currentUserId
-                : trade.proposerUserId == currentUserId
+                ? trade.receiverUserId == environment.currentUserId
+                : trade.proposerUserId == environment.currentUserId
         }
     }
 
@@ -104,6 +100,8 @@ struct TradesView: View {
             trade.version = updated.version
             trade.updatedAt = updated.updatedAt
             try? modelContext.save()
+            // An accepted trade changes who owns the items.
+            await environment.syncNow()
             await Telemetry.shared.record(
                 TelemetryEvent(
                     name: "trade.\(action == .accept ? "accepted" : "declined")",

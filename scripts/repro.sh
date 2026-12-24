@@ -46,7 +46,7 @@ setup_baseline() {
   [[ "$SKIP_BASELINE" == "1" ]] && return
   if ! git -C "$REPO_ROOT" rev-parse -q --verify "refs/tags/${BASELINE_TAG}" >/dev/null; then
     echo "!! git tag '${BASELINE_TAG}' not found — printing the AFTER column only."
-    echo "   (the tag is created by the Step 5 commit; see docs/DEBUGGING.md)"
+    echo "   (fetch it with: git fetch --tags)"
     return
   fi
 

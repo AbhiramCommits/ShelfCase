@@ -6,14 +6,28 @@ import ShelfCaseKit
 /// marketplace actions.
 struct ItemDetailView: View {
     @EnvironmentObject private var environment: AppEnvironment
-    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
 
-    @Bindable var item: ItemEntity
+    let item: ItemEntity
+
+    /// The form edits a copy. Editing the stored item directly would save half-typed text that never syncs.
+    @State private var draft: CollectibleItem
+    /// What the draft started from. Differs from the item once a sync brought something new.
+    @State private var original: CollectibleItem
 
     @State private var observations: [PriceObservation] = []
     @State private var wishlistSheet = false
     @State private var tradeSheet = false
-    @State private var isDirty = false
+    @State private var confirmDelete = false
+    @State private var errorMessage: String?
+
+    init(item: ItemEntity) {
+        self.item = item
+        _draft = State(initialValue: item.asDomain)
+        _original = State(initialValue: item.asDomain)
+    }
+
+    private var isDirty: Bool { !draft.hasSameContent(as: original) }
 
     var body: some View {
         Form {
@@ -55,19 +69,19 @@ struct ItemDetailView: View {
             }
 
             Section("Details") {
-                TextField("Title", text: $item.title)
-                TextField("Set", text: $item.setName)
-                Picker("Category", selection: categoryBinding) {
+                TextField("Title", text: $draft.title)
+                TextField("Set", text: $draft.setName)
+                Picker("Category", selection: $draft.category) {
                     ForEach(ItemCategory.allCases, id: \.self) { value in
                         Text(value.rawValue.capitalized).tag(value)
                     }
                 }
-                Picker("Grade", selection: gradeBinding) {
+                Picker("Grade", selection: $draft.conditionGrade) {
                     ForEach(ConditionGrade.allCases.sorted { $0.rank > $1.rank }, id: \.self) { value in
                         Text(value.displayName).tag(value)
                     }
                 }
-                TextField("Notes", text: $item.notes, axis: .vertical)
+                TextField("Notes", text: $draft.notes, axis: .vertical)
                     .lineLimit(2...6)
             }
 
@@ -89,15 +103,27 @@ struct ItemDetailView: View {
                 LabeledContent("Version", value: "\(item.version)")
                 LabeledContent("Updated", value: item.updatedAt.formatted(date: .abbreviated, time: .shortened))
             }
+
+            Section {
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.red).font(.footnote)
+                }
+                Button("Delete item", role: .destructive) { confirmDelete = true }
+                    .confirmationDialog("Delete this item?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                        Button("Delete", role: .destructive) { delete() }
+                    }
+            }
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: item.title) { _, _ in markDirty() }
-        .onChange(of: item.notes) { _, _ in markDirty() }
+        .onChange(of: item.updatedAt) { _, _ in
+            // Show what a sync brought, but never over something being typed.
+            if !isDirty { reload() }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Save") { save() }
-                    .disabled(!isDirty)
+                    .disabled(!isDirty || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .task { await loadObservations() }
@@ -109,41 +135,33 @@ struct ItemDetailView: View {
         }
     }
 
-    // MARK: Bindings that mark the row dirty
-
-    private var categoryBinding: Binding<ItemCategory> {
-        Binding(
-            get: { item.category },
-            set: {
-                item.categoryRaw = $0.rawValue; markDirty()
-            }
-        )
+    private func reload() {
+        original = item.asDomain
+        draft = original
     }
 
-    private var gradeBinding: Binding<ConditionGrade> {
-        Binding(
-            get: { item.conditionGrade },
-            set: {
-                item.conditionGradeRaw = $0.rawValue; markDirty()
-            }
-        )
-    }
-
-    private func markDirty() {
-        isDirty = true
-    }
-
-    /// Save queues the edit for sync rather than writing straight through, which
-    /// is what makes the screen work with no signal.
     private func save() {
-        item.updatedAt = Date()
-        item.syncStateRaw = SyncState.pendingUpdate.rawValue
-        try? modelContext.save()
-        isDirty = false
-
+        var edited = draft
+        edited.title = edited.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        original = edited
+        draft = edited
         Task {
-            await environment.refreshPendingCount()
-            await environment.syncNow()
+            do {
+                try await environment.save(edited)
+            } catch {
+                errorMessage = "The change could not be saved: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func delete() {
+        Task {
+            do {
+                try await environment.delete(id: item.id)
+                dismiss()
+            } catch {
+                errorMessage = "The item could not be deleted: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -201,47 +219,55 @@ struct Sparkline: View {
 struct WishlistSheet: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
 
     @State var seedTitle: String = ""
     @State private var maxPrice = ""
+    @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Notify me when an item matches") {
                     TextField("Title contains", text: $seedTitle)
-                    TextField("At or below (cents)", text: $maxPrice)
-                        .keyboardType(.numberPad)
+                    TextField("At or below", text: $maxPrice)
+                        .keyboardType(.decimalPad)
+                }
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.red).font(.footnote)
                 }
             }
             .navigationTitle("Wishlist")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") { add() }
+                    Button("Add") { Task { await add() } }
                         .disabled(seedTitle.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         }
     }
 
-    private func add() {
+    private func add() async {
+        guard let limit = Money.cents(from: maxPrice), limit > 0 else {
+            errorMessage = "Enter a price like 12.50."
+            return
+        }
+        guard let user = environment.currentUserId else {
+            errorMessage = "Connect to the server once before using the wishlist."
+            return
+        }
         let entry = WishlistEntry(
-            userId: UUID(uuidString: UserIdentity.currentUserId) ?? UUID(),
+            userId: user,
             titleQuery: seedTitle.trimmingCharacters(in: .whitespaces),
-            maxPriceCents: Int(maxPrice) ?? 0
+            maxPriceCents: limit
         )
-        modelContext.insert(WishlistEntity(domain: entry))
-        try? modelContext.save()
-        dismiss()
+        do {
+            try await environment.store.upsertWishlist(environment.trades.addWishlist(entry))
+            dismiss()
+        } catch {
+            errorMessage = "The wishlist needs a connection. Please try again."
+        }
     }
-}
-
-enum UserIdentity {
-    /// Must match the id the server's dev bearer token resolves to, otherwise
-    /// wishlist matching is scoped to the wrong user.
-    static let currentUserId = "11111111-1111-4111-8111-111111111111"
 }
 
 // MARK: - Propose trade sheet
@@ -259,7 +285,6 @@ struct ProposeTradeSheet: View {
     @State var preselectedOffered: UUID?
     @State private var offered: Set<UUID> = []
     @State private var requested: Set<UUID> = []
-    @State private var receiverId = ""
     @State private var errorMessage: String?
     @State private var isSubmitting = false
 
@@ -267,19 +292,10 @@ struct ProposeTradeSheet: View {
         NavigationStack {
             Form {
                 Section("You offer") {
-                    selectionList(selection: $offered)
+                    selectionList(items.filter(environment.isMine), selection: $offered)
                 }
                 Section("You want") {
-                    selectionList(selection: $requested)
-                }
-                Section("Other collector") {
-                    TextField("Receiver user id", text: $receiverId)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("Use dev-bob") {
-                        receiverId = "22222222-2222-4222-8222-222222222222"
-                    }
-                    .font(.footnote)
+                    selectionList(wanted, selection: $requested)
                 }
                 if let errorMessage {
                     Section { Text(errorMessage).foregroundStyle(.red).font(.footnote) }
@@ -300,11 +316,21 @@ struct ProposeTradeSheet: View {
     }
 
     private var canPropose: Bool {
-        !offered.isEmpty && !requested.isEmpty && UUID(uuidString: receiverId) != nil
+        !offered.isEmpty && receiver != nil && environment.currentUserId != nil
+    }
+
+    /// The owner of the requested items.
+    private var receiver: UUID? {
+        items.first { requested.contains($0.id) }?.ownerUserId
+    }
+
+    /// Other people's items. A trade has one partner, so after the first choice only theirs are left.
+    private var wanted: [ItemEntity] {
+        items.filter { !environment.isMine($0) && (receiver == nil || $0.ownerUserId == receiver) }
     }
 
     @ViewBuilder
-    private func selectionList(selection: Binding<Set<UUID>>) -> some View {
+    private func selectionList(_ items: [ItemEntity], selection: Binding<Set<UUID>>) -> some View {
         ForEach(items) { item in
             Button {
                 if selection.wrappedValue.contains(item.id) {
@@ -332,9 +358,9 @@ struct ProposeTradeSheet: View {
         isSubmitting = true
         defer { isSubmitting = false }
 
-        guard let receiver = UUID(uuidString: receiverId) else { return }
+        guard let receiver, let user = environment.currentUserId else { return }
         let trade = Trade(
-            proposerUserId: UUID(uuidString: UserIdentity.currentUserId) ?? UUID(),
+            proposerUserId: user,
             receiverUserId: receiver,
             offeredItemIds: Array(offered),
             requestedItemIds: Array(requested)
@@ -346,7 +372,7 @@ struct ProposeTradeSheet: View {
         try? modelContext.save()
 
         do {
-            try await environment.trades.propose(trade)
+            _ = try await environment.trades.propose(trade)
             dismiss()
         } catch {
             modelContext.delete(entity)

@@ -8,7 +8,7 @@ import ShelfCaseKit
 ///
 /// They require full Xcode (the `SwiftDataMacros` plugin is not part of the
 /// Command Line Tools toolchain), so they run in Xcode or on CI, not via
-/// `swift test`. See docs/ENVIRONMENT.md.
+/// `swift test`.
 final class SwiftDataLocalStoreTests: XCTestCase {
 
     private func makeStore() throws -> (SwiftDataLocalStore, ModelContainer) {
@@ -59,18 +59,53 @@ final class SwiftDataLocalStoreTests: XCTestCase {
         let serverId = UUID()
         try await store.upsert(CollectibleItem(id: localId, title: "Re-keyed", syncState: .pendingCreate))
 
-        try await store.markSynced(
-            id: localId,
-            serverId: serverId,
-            serverVersion: 3,
-            serverUpdatedAt: Date()
-        )
+        let loaded = try await store.item(id: localId)
+        let pushed = try XCTUnwrap(loaded)
+        var server = pushed
+        server.id = serverId
+        server.version = 3
+        server.syncState = .synced
+        try await store.markSynced(pushed: pushed, server: server)
 
         let original = try await store.item(id: localId)
         XCTAssertNil(original)
         let rekeyed = try await store.item(id: serverId)
         XCTAssertEqual(rekeyed?.version, 3)
         XCTAssertEqual(rekeyed?.syncState, .synced)
+    }
+
+    func testAnEditMadeDuringAnUploadStaysQueued() async throws {
+        let (store, _) = try makeStore()
+        let item = CollectibleItem(title: "Old")
+        try await store.saveLocalEdit(item)
+        let loaded = try await store.item(id: item.id)
+        let pushed = try XCTUnwrap(loaded)
+        var edited = pushed
+        edited.title = "New"
+        try await store.saveLocalEdit(edited)
+        let queued = try await store.item(id: item.id)
+        XCTAssertEqual(queued?.syncState, .pendingCreate)
+
+        var server = pushed
+        server.version = 1
+        server.syncState = .synced
+        try await store.markSynced(pushed: pushed, server: server)
+
+        let pending = try await store.fetchPending()
+        XCTAssertEqual(pending.map(\.title), ["New"])
+        XCTAssertEqual(pending.first?.syncState, .pendingUpdate)
+    }
+
+    func testADeleteIsQueuedAndHidesTheItem() async throws {
+        let (store, _) = try makeStore()
+        let item = CollectibleItem(title: "Gone")
+        try await store.saveLocalEdit(item)
+        try await store.deleteLocally(id: item.id)
+
+        let visible = try await store.allItems()
+        XCTAssertTrue(visible.isEmpty)
+        let pending = try await store.fetchPending()
+        XCTAssertEqual(pending.first?.syncState, .pendingDelete)
     }
 
     func testCursorIsPersistedInMetadata() async throws {

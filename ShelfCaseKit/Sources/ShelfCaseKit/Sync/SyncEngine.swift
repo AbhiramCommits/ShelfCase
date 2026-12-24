@@ -129,8 +129,9 @@ public final class SyncEngine: @unchecked Sendable {
 
         let retriesBefore = (api as? APIClientMetricsReporting)?.metrics.retries ?? 0
 
-        await push(into: &report, passId: passId)
-        await pull(into: &report, passId: passId)
+        if await push(into: &report, passId: passId) {
+            await pull(into: &report, passId: passId)
+        }
 
         let retriesAfter = (api as? APIClientMetricsReporting)?.metrics.retries ?? 0
         report.retries = max(0, retriesAfter - retriesBefore)
@@ -158,13 +159,14 @@ public final class SyncEngine: @unchecked Sendable {
 
     // MARK: Push
 
-    private func push(into report: inout SyncReport, passId: String) async {
+    /// Returns false when the server cannot be reached. The rest of the pass would only run into the same timeouts.
+    private func push(into report: inout SyncReport, passId: String) async -> Bool {
         let pending: [CollectibleItem]
         do {
             pending = try await store.fetchPending()
         } catch {
             report.errors += 1
-            return
+            return true
         }
 
         for change in pending {
@@ -196,12 +198,7 @@ public final class SyncEngine: @unchecked Sendable {
                 switch change.syncState {
                 case .pendingCreate:
                     let response = try await api.createItem(change, idempotencyKey: key)
-                    try await store.markSynced(
-                        id: change.id,
-                        serverId: response.item.id,
-                        serverVersion: response.item.version,
-                        serverUpdatedAt: response.item.updatedAt
-                    )
+                    try await store.markSynced(pushed: change, server: response.item)
                     report.pushed += 1
                     trace?.emit(
                         requestId: passId,
@@ -217,12 +214,7 @@ public final class SyncEngine: @unchecked Sendable {
 
                 case .pendingUpdate:
                     let response = try await api.updateItem(change, idempotencyKey: key)
-                    try await store.markSynced(
-                        id: change.id,
-                        serverId: response.item.id,
-                        serverVersion: response.item.version,
-                        serverUpdatedAt: response.item.updatedAt
-                    )
+                    try await store.markSynced(pushed: change, server: response.item)
                     report.pushed += 1
                     trace?.emit(
                         requestId: passId,
@@ -240,12 +232,7 @@ public final class SyncEngine: @unchecked Sendable {
                         version: change.version,
                         idempotencyKey: key
                     )
-                    try await store.markSynced(
-                        id: change.id,
-                        serverId: response.item.id,
-                        serverVersion: response.item.version,
-                        serverUpdatedAt: response.item.updatedAt
-                    )
+                    try await store.markSynced(pushed: change, server: response.item)
                     report.pushed += 1
                     trace?.emit(
                         requestId: passId,
@@ -256,9 +243,17 @@ public final class SyncEngine: @unchecked Sendable {
                 case .synced, .conflicted:
                     report.skipped += 1
                 }
-            } catch let error as APIClientError where isConflict(error) {
-                guard case .conflict(let serverItem) = error else { continue }
-                await resolveConflict(local: change, server: serverItem, into: &report, passId: passId)
+            } catch APIClientError.conflict(let serverItem) {
+                await resolveConflict(pushed: change, server: serverItem, into: &report, passId: passId)
+            } catch APIClientError.notOwner(let serverItem) {
+                await giveUp(change, for: serverItem, into: &report)
+            } catch APIClientError.http(status: 404, _) where change.syncState == .pendingDelete {
+                // Deleted before its create ever arrived.
+                do {
+                    try await store.markSynced(pushed: change, server: change)
+                } catch {
+                    report.errors += 1
+                }
             } catch let error as APIClientError {
                 report.errors += 1
                 trace?.emit(
@@ -273,10 +268,15 @@ public final class SyncEngine: @unchecked Sendable {
                         "stillPending": "true",
                     ]
                 )
+                switch error {
+                case .transport, .timeout: return false
+                default: break
+                }
             } catch {
                 report.errors += 1
             }
         }
+        return true
     }
 
     /// Fetch the pinned key for a pending change, minting and persisting one the
@@ -290,17 +290,40 @@ public final class SyncEngine: @unchecked Sendable {
         return generated
     }
 
-    private func isConflict(_ error: APIClientError) -> Bool {
-        if case .conflict = error { return true }
-        return false
+    /// The item was traded away. The user's change cannot be applied any more; it stays in the archive.
+    private func giveUp(_ change: CollectibleItem, for server: CollectibleItem, into report: inout SyncReport) async {
+        do {
+            let adopted = CollectibleItem.fromServer(server)
+            try await store.recordConflict(
+                ConflictRecord(itemId: change.id, local: change, server: server, merged: adopted, policy: "not-owner"))
+            try await store.upsert(adopted)
+            report.conflicts += 1
+        } catch {
+            report.errors += 1
+        }
     }
 
     private func resolveConflict(
-        local: CollectibleItem,
+        pushed: CollectibleItem,
         server: CollectibleItem,
         into report: inout SyncReport,
         passId: String
     ) async {
+        let local: CollectibleItem
+        do {
+            // Our own write whose reply was lost comes back as a conflict with itself.
+            if pushed.syncState != .pendingDelete, server.hasSameContent(as: pushed) {
+                try await store.markSynced(pushed: pushed, server: server)
+                report.pushed += 1
+                return
+            }
+            // The user may have changed the item again while the request was running.
+            local = try await store.item(id: pushed.id) ?? pushed
+        } catch {
+            report.errors += 1
+            return
+        }
+
         let outcome = ConflictResolution.resolve(local: local, server: server)
         let record = ConflictRecord(
             itemId: local.id,

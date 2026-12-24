@@ -38,6 +38,10 @@ export function buildApp(options: BuildAppOptions = {}): Express {
     });
   }
 
+  app.get("/me", (req, res) => {
+    res.json({ id: req.userId });
+  });
+
   // Idempotency wraps every unsafe route below it.
   app.use(idempotency);
 

@@ -16,6 +16,8 @@ public enum APIClientError: Error, Equatable, Sendable {
     case decoding(String)
     /// `409` carrying the server's current copy of the row.
     case conflict(serverItem: CollectibleItem)
+    /// The item belongs to someone else now, for example after a trade.
+    case notOwner(serverItem: CollectibleItem)
     case unauthorized
     /// The caller supplied a payload the client refuses to send.
     case invalidRequest(String)
@@ -27,7 +29,7 @@ public enum APIClientError: Error, Equatable, Sendable {
             return true
         case .http(let status, _):
             return status == 408 || status == 429 || (500..<600).contains(status)
-        case .decoding, .conflict, .unauthorized, .invalidRequest:
+        case .decoding, .conflict, .notOwner, .unauthorized, .invalidRequest:
             return false
         }
     }
@@ -39,9 +41,33 @@ public enum APIClientError: Error, Equatable, Sendable {
         case .http(let status, _): return "http:\(status)"
         case .decoding(let message): return "decoding:\(message)"
         case .conflict: return "conflict"
+        case .notOwner: return "not owner"
         case .unauthorized: return "unauthorized"
         case .invalidRequest(let message): return "invalidRequest:\(message)"
         }
+    }
+}
+
+/// What the user reads. Without it iOS shows "The operation couldn't be completed".
+extension APIClientError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .transport, .timeout: return "The server can't be reached."
+        case .http(let status, let body): return Self.serverMessage(in: body) ?? "The server answered with error \(status)."
+        case .decoding: return "The server's answer could not be read."
+        case .conflict: return "This item was changed on another device."
+        case .notOwner: return "This item belongs to someone else now."
+        case .unauthorized: return "You are not signed in."
+        case .invalidRequest(let message): return message
+        }
+    }
+
+    private static func serverMessage(in body: String?) -> String? {
+        struct Answer: Decodable {
+            struct Failure: Decodable { let message: String }
+            let error: Failure
+        }
+        return body.flatMap { try? JSONDecoder().decode(Answer.self, from: Data($0.utf8)) }?.error.message
     }
 }
 
@@ -467,6 +493,9 @@ public final class URLSessionAPIClient: ShelfCaseAPI, APIClientMetricsReporting,
                 throw APIClientError.decoding("\(error)")
             }
         case 401, 403:
+            if let envelope = try? decoder.decode(ConflictEnvelope.self, from: response.body) {
+                throw APIClientError.notOwner(serverItem: envelope.error.details.serverItem)
+            }
             throw APIClientError.unauthorized
         case 409:
             noteConflict()

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Queryable } from "../db.js";
-import type { ItemRow } from "../mappers.js";
+import { ApiError } from "../errors.js";
+import { toItemDto, type ItemRow } from "../mappers.js";
 import type { ItemCreateInput, ItemPatchInput } from "../schemas.js";
 
 export type { ItemCreateInput, ItemPatchInput };
@@ -62,14 +63,19 @@ export async function insertItem(
   return { row, replayed: true };
 }
 
+/** The owner can change through a trade, so the answer carries the current row for the client to adopt. */
+export function notOwner(row: ItemRow): ApiError {
+  return new ApiError(403, "NOT_OWNER", `Item ${row.id} belongs to someone else`, { serverItem: toItemDto(row) });
+}
+
 /** Soft delete that participates in delta sync via `change_seq`. */
-export async function softDeleteItem(queryable: Queryable, id: string): Promise<ItemRow | null> {
+export async function softDeleteItem(queryable: Queryable, userId: string, id: string): Promise<ItemRow | null> {
   const { rows } = await queryable.query<ItemRow>(
     `UPDATE items
         SET is_deleted = true, version = version + 1, updated_at = now(), change_seq = nextval('change_seq')
-      WHERE id = $1
+      WHERE id = $1 AND owner_user_id = $2
       RETURNING *`,
-    [id],
+    [id, userId],
   );
   return rows[0] ?? null;
 }
@@ -82,6 +88,7 @@ export async function softDeleteItem(queryable: Queryable, id: string): Promise<
  */
 export async function patchItem(
   queryable: Queryable,
+  userId: string,
   id: string,
   expectedVersion: number | undefined,
   fields: Omit<ItemPatchInput, "version">,
@@ -89,6 +96,7 @@ export async function patchItem(
   const existing = await queryable.query<ItemRow>(`SELECT * FROM items WHERE id = $1`, [id]);
   const current = existing.rows[0];
   if (!current) return { row: null, conflict: false };
+  if (current.owner_user_id !== userId) throw notOwner(current);
 
   if (expectedVersion !== undefined && expectedVersion < current.version) {
     return { row: current, conflict: true };

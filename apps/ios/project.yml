@@ -48,7 +48,8 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSCameraUsageDescription: ShelfCase uses the camera to photograph items you are cataloguing.
         NSPhotoLibraryUsageDescription: ShelfCase imports photos of your collectibles from your library.
-        NSUserTrackingUsageDescription: Not used by ShelfCase.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         UIBackgroundModes:
           - fetch
           - remote-notification
@@ -79,12 +80,27 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.shelfcase.app.tests
         GENERATE_INFOPLIST_FILE: YES
 
+  ShelfCaseUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ShelfCaseUITests
+    dependencies:
+      - target: ShelfCase
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shelfcase.app.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: ShelfCase
+
 schemes:
   ShelfCase:
     build:
       targets:
         ShelfCase: all
         ShelfCaseTests: [test]
+        ShelfCaseUITests: [test]
     run:
       config: Debug
     test:
@@ -92,5 +108,6 @@ schemes:
       gatherCoverageData: true
       targets:
         - ShelfCaseTests
+        - ShelfCaseUITests
     archive:
       config: Release

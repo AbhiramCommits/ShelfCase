@@ -75,6 +75,7 @@ struct CollectionGridView: View {
 
     private var filtered: [ItemEntity] {
         items.filter { item in
+            guard environment.isMine(item) else { return false }
             if let categoryFilter, item.category != categoryFilter { return false }
             if let gradeFilter, item.conditionGrade != gradeFilter { return false }
             guard !searchText.isEmpty else { return true }
@@ -204,9 +205,9 @@ struct ThumbnailView: View {
 
     var body: some View {
         if let path, let image = LocalImageStore.loadImage(relativePath: path) {
-            image
-                .resizable()
-                .aspectRatio(contentMode: .fill)
+            // As an overlay the photo fills the space it gets. On its own it would widen the card.
+            Color.clear
+                .overlay { image.resizable().aspectRatio(contentMode: .fill) }
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         } else {
             Image(systemName: "photo")
@@ -220,6 +221,7 @@ enum CurrencyFormat {
     static func string(cents: Int) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
+        formatter.currencyCode = "USD"
         formatter.maximumFractionDigits = 2
         return formatter.string(from: NSNumber(value: Double(cents) / 100.0)) ?? "$\(Double(cents) / 100.0)"
     }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Network
 import SwiftUI
@@ -51,7 +52,8 @@ final class AppEnvironment: ObservableObject {
     @Published private(set) var pendingChangeCount = 0
     @Published private(set) var lastSyncError: String?
     @Published private(set) var lastSyncAt: Date?
-    @Published var syncErrorMessage: String?
+    /// The signed-in user as the server knows them. Kept for the next offline start.
+    @Published private(set) var currentUserId = AppConfiguration.cachedUserId
 
     let container: ModelContainer
     let store: SwiftDataLocalStore
@@ -59,6 +61,11 @@ final class AppEnvironment: ObservableObject {
     let engine: SyncEngine
     let trades: TradeService
     let network = NetworkMonitor()
+
+    private var syncAgain = false
+    private var failedPasses = 0
+    private var retry: Task<Void, Never>?
+    private var observers: Set<AnyCancellable> = []
 
     init(inMemory: Bool = false) {
         let container: ModelContainer
@@ -82,6 +89,13 @@ final class AppEnvironment: ObservableObject {
         self.api = APIClientFactory.makeRetryingClient()
         self.engine = SyncEngine(api: api, store: store)
         self.trades = TradeService()
+
+        network.objectWillChange
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &observers)
+        network.$isOnline.removeDuplicates().dropFirst().filter { $0 }
+            .sink { [weak self] _ in Task { await self?.syncNow() } }
+            .store(in: &observers)
     }
 
     var modelContainer: ModelContainer { container }
@@ -93,10 +107,60 @@ final class AppEnvironment: ObservableObject {
         await syncNow()
     }
 
+    func isMine(_ item: ItemEntity) -> Bool {
+        item.ownerUserId == nil || item.ownerUserId == currentUserId
+    }
+
+    /// Save a change on the phone, then try to send it.
+    func save(_ item: CollectibleItem) async throws {
+        try await store.saveLocalEdit(item)
+        await refreshPendingCount()
+        Task { await syncNow() }
+    }
+
+    func delete(id: UUID) async throws {
+        try await store.deleteLocally(id: id)
+        await refreshPendingCount()
+        Task { await syncNow() }
+    }
+
+    /// A call during a running sync starts another pass, so a change made meanwhile is not left behind.
     func syncNow() async {
-        guard !isSyncing else { return }
+        guard !isSyncing else {
+            syncAgain = true
+            return
+        }
         isSyncing = true
-        defer { isSyncing = false }
+        retry?.cancel()
+        repeat {
+            syncAgain = false
+            await runPass()
+        } while syncAgain
+        isSyncing = false
+        scheduleRetry()
+    }
+
+    /// iOS only reports a lost network. This also covers a server that does not answer.
+    private func scheduleRetry() {
+        guard pendingChangeCount > 0 || lastSyncError != nil else {
+            failedPasses = 0
+            return
+        }
+        let delay = min(60, 1 << min(failedPasses, 6))
+        failedPasses += 1
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            // A new task, because the next sync cancels this one.
+            Task { await self?.syncNow() }
+        }
+    }
+
+    private func runPass() async {
+        if let user = try? await trades.currentUser() {
+            currentUserId = user
+            AppConfiguration.cachedUserId = user
+        }
 
         let interval = await Telemetry.shared.beginSync()
         let report = await engine.sync()
@@ -119,11 +183,7 @@ final class AppEnvironment: ObservableObject {
                 pulled: report.pulled
             ))
 
-        if report.errors > 0 {
-            lastSyncError = "\(report.errors) change(s) could not be sent"
-        } else {
-            lastSyncError = nil
-        }
+        lastSyncError = report.errors > 0 ? "The last sync did not finish. ShelfCase will try again." : nil
         await refreshPendingCount()
     }
 

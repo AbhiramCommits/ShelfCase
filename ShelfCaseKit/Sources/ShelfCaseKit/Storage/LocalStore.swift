@@ -49,6 +49,11 @@ public protocol LocalStore: AnyObject, Sendable {
     func item(id: UUID) async throws -> CollectibleItem?
     func allItems(includeDeleted: Bool) async throws -> [CollectibleItem]
 
+    /// Save a change the user made and queue it for the next sync.
+    func saveLocalEdit(_ item: CollectibleItem) async throws
+    /// Delete an item on the user's request and queue the delete.
+    func deleteLocally(id: UUID) async throws
+
     /// Items with a pending create/update/delete, oldest `updatedAt` first.
     /// Order matters: the sync engine replays the outbox in order.
     func fetchPending() async throws -> [CollectibleItem]
@@ -56,17 +61,11 @@ public protocol LocalStore: AnyObject, Sendable {
     /// Apply a row that came back from the server.
     func applyServerChange(_ item: CollectibleItem) async throws
 
-    /// Mark a local item as fully synchronised.
+    /// Record that the server accepted `pushed` and now holds `server`.
     ///
-    /// `serverId` differs from the local id when the server minted the row
-    /// (i.e. the client did not send its own id); in that case the item is
-    /// re-keyed to the server identity.
-    func markSynced(
-        id: UUID,
-        serverId: UUID,
-        serverVersion: Int,
-        serverUpdatedAt: Date
-    ) async throws
+    /// The ids differ when the server minted the row. A change made since `pushed`
+    /// was read stays queued, see `CollectibleItem.afterPush`.
+    func markSynced(pushed: CollectibleItem, server: CollectibleItem) async throws
 
     func recordConflict(_ record: ConflictRecord) async throws
     func conflictArchive() async throws -> [ConflictRecord]
@@ -86,13 +85,6 @@ public protocol LocalStore: AnyObject, Sendable {
 
     func upsertObservation(_ observation: PriceObservation) async throws
     func observations(forItem id: UUID) async throws -> [PriceObservation]
-}
-
-public extension LocalStore {
-    /// Convenience for the common case where the server kept the client's id.
-    func markSynced(id: UUID, serverVersion: Int, serverUpdatedAt: Date) async throws {
-        try await markSynced(id: id, serverId: id, serverVersion: serverVersion, serverUpdatedAt: serverUpdatedAt)
-    }
 }
 
 // MARK: - In-memory implementation
@@ -121,6 +113,16 @@ public actor InMemoryLocalStore: LocalStore {
 
     public func item(id: UUID) async throws -> CollectibleItem? {
         items[id]
+    }
+
+    public func saveLocalEdit(_ item: CollectibleItem) async throws {
+        items[item.id] = item.queuedEdit(over: items[item.id])
+        idempotencyKeys.removeValue(forKey: item.id)
+    }
+
+    public func deleteLocally(id: UUID) async throws {
+        items[id] = items[id]?.queuedDelete()
+        idempotencyKeys.removeValue(forKey: id)
     }
 
     public func allItems(includeDeleted: Bool = false) async throws -> [CollectibleItem] {
@@ -157,28 +159,12 @@ public actor InMemoryLocalStore: LocalStore {
         appliedServerChanges.append(item.id)
     }
 
-    public func markSynced(
-        id: UUID,
-        serverId: UUID,
-        serverVersion: Int,
-        serverUpdatedAt: Date
-    ) async throws {
-        guard var item = items[id] else { return }
-        if serverId != id {
-            // The server minted the row: adopt its identity and drop the
-            // local placeholder.
-            items.removeValue(forKey: id)
-            item.id = serverId
-        }
-        item.version = serverVersion
-        item.updatedAt = serverUpdatedAt
-        item.syncState = .synced
-        items[item.id] = item
-
-        // The change is resolved, so its idempotency key is retired. A later edit
-        // gets a fresh key.
-        idempotencyKeys.removeValue(forKey: id)
-        idempotencyKeys.removeValue(forKey: item.id)
+    public func markSynced(pushed: CollectibleItem, server: CollectibleItem) async throws {
+        guard let item = items.removeValue(forKey: pushed.id) else { return }
+        items[server.id] = item.afterPush(of: pushed, server: server)
+        // The request is answered, so its key is retired. A later change gets a new one.
+        idempotencyKeys.removeValue(forKey: pushed.id)
+        idempotencyKeys.removeValue(forKey: server.id)
     }
 
     public func pendingIdempotencyKey(forItem id: UUID) async throws -> String? {
