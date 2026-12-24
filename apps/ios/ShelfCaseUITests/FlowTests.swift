@@ -24,8 +24,9 @@ final class FlowTests: XCTestCase {
     func testAddItemWithPhotoFromTheLibrary() throws {
         app.buttons["Add"].tap()
         app.buttons["Choose from library"].tap()
-        let photo = app.scrollViews.images.firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: 30))
+        // Photos are labelled "Photo, <date>". The placeholder icons behind the picker are just "Photo".
+        let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo, '")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 60))
         photo.tap()
         XCTAssertTrue(app.textFields["Title"].waitForExistence(timeout: 20))
         fill("Title", tag)
@@ -168,9 +169,9 @@ final class FlowTests: XCTestCase {
         open(title)
         let field = app.textFields["Title"]
         scroll(to: field)
-        field.press(forDuration: 1.2)
-        app.menuItems["Select All"].tap()
-        field.typeText(newTitle)
+        // A tap at the right edge puts the cursor behind the last letter.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: title.count) + newTitle)
         app.navigationBars.buttons["Save"].tap()
         app.navigationBars.buttons["Collection"].tap()
         XCTAssertTrue(card(newTitle).waitForExistence(timeout: 15))

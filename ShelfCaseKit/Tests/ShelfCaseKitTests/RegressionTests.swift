@@ -144,3 +144,10 @@ struct RegressionTests {
         #expect(await stack.server.itemRowsInserted == insertsBefore)
     }
 }
+
+@Test("The user sees the server's reason, not a general error")
+func errorsShowTheServersReason() {
+    let body = #"{"error":{"code":"VALIDATION_ERROR","message":"item 1 does not exist"},"requestId":"r"}"#
+    #expect(APIClientError.http(status: 422, body: body).localizedDescription == "item 1 does not exist")
+    #expect(APIClientError.http(status: 502, body: "<html>").localizedDescription == "The server answered with error 502.")
+}

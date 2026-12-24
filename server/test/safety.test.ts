@@ -156,3 +156,21 @@ describe("accepting a trade", () => {
     expect(owners).toEqual({ [String(alice.id)]: CAROL, [String(bob.id)]: BOB, [String(carol.id)]: ALICE });
   });
 });
+
+describe("ids in capital letters, as Swift writes them", () => {
+  it("work for a trade", async () => {
+    const mine = await createItem(application, "alice", { title: "Mine" });
+    const theirs = await createItem(application, "bob", { title: "Theirs" });
+    const response = await request(application)
+      .post("/trades")
+      .set("Authorization", auth(TOKENS.alice))
+      .send({
+        id: "ABCDEF00-0000-4000-8000-00000000000A",
+        receiverUserId: BOB.toUpperCase(),
+        offeredItemIds: [String(mine.id).toUpperCase()],
+        requestedItemIds: [String(theirs.id).toUpperCase()],
+      });
+    expect(response.status, JSON.stringify(response.body)).toBe(201);
+    expect(response.body.trade.requestedItemIds).toEqual([theirs.id]);
+  });
+});

@@ -48,6 +48,29 @@ public enum APIClientError: Error, Equatable, Sendable {
     }
 }
 
+/// What the user reads. Without it iOS shows "The operation couldn't be completed".
+extension APIClientError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .transport, .timeout: return "The server can't be reached."
+        case .http(let status, let body): return Self.serverMessage(in: body) ?? "The server answered with error \(status)."
+        case .decoding: return "The server's answer could not be read."
+        case .conflict: return "This item was changed on another device."
+        case .notOwner: return "This item belongs to someone else now."
+        case .unauthorized: return "You are not signed in."
+        case .invalidRequest(let message): return message
+        }
+    }
+
+    private static func serverMessage(in body: String?) -> String? {
+        struct Answer: Decodable {
+            struct Failure: Decodable { let message: String }
+            let error: Failure
+        }
+        return body.flatMap { try? JSONDecoder().decode(Answer.self, from: Data($0.utf8)) }?.error.message
+    }
+}
+
 // MARK: - Retry policy
 
 public struct RetryPolicy: Equatable, Sendable {

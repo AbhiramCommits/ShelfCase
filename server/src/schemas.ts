@@ -10,9 +10,15 @@ export const gradeSchema = z.enum(GRADES);
 export const tradeStatusSchema = z.enum(TRADE_STATUSES);
 export const isoDate = z.string().datetime({ offset: true });
 
+/** Swift writes ids in capitals and Postgres returns them in lower case, so `===` needs one form. */
+export const uuid = z
+  .string()
+  .uuid()
+  .transform((id) => id.toLowerCase());
+
 export const itemCreateSchema = z.object({
   /** Client-generated so an offline create keeps its identity across retries. */
-  id: z.string().uuid().optional(),
+  id: uuid.optional(),
   title: z.string().trim().min(1).max(300),
   setName: z.string().max(300).default(""),
   category: categorySchema.default("other"),
@@ -41,7 +47,7 @@ export const itemPatchSchema = z
   .strict();
 
 export const observationCreateSchema = z.object({
-  id: z.string().uuid().optional(),
+  id: uuid.optional(),
   sourceLabel: z.string().trim().min(1).max(120),
   valueCents: z.number().int(),
   observedAt: isoDate.optional(),
@@ -60,7 +66,7 @@ export const itemsQuerySchema = z.object({
 });
 
 export const wishlistCreateSchema = z.object({
-  id: z.string().uuid().optional(),
+  id: uuid.optional(),
   titleQuery: z.string().trim().min(1).max(200),
   maxPriceCents: z.number().int().min(0),
 });
@@ -73,10 +79,10 @@ export const wishlistPatchSchema = z
   .strict();
 
 export const tradeCreateSchema = z.object({
-  id: z.string().uuid().optional(),
-  receiverUserId: z.string().uuid(),
-  offeredItemIds: z.array(z.string().uuid()).min(1).max(50),
-  requestedItemIds: z.array(z.string().uuid()).min(1).max(50),
+  id: uuid.optional(),
+  receiverUserId: uuid,
+  offeredItemIds: z.array(uuid).min(1).max(50),
+  requestedItemIds: z.array(uuid).min(1).max(50),
 });
 
 export const tradesQuerySchema = z.object({
@@ -91,7 +97,7 @@ export const syncPushSchema = z.object({
       z.object({
         entityType: z.enum(SYNC_ENTITY_TYPES),
         op: z.enum(["create", "update", "delete"]),
-        id: z.string().uuid(),
+        id: uuid,
         baseVersion: z.number().int().min(1).optional(),
         clientUpdatedAt: isoDate.optional(),
         payload: z.record(z.unknown()).default({}),
