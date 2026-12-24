@@ -22,6 +22,12 @@ public struct TradeService: Sendable {
         self.retryPolicy = retryPolicy
     }
 
+    public func currentUser() async throws -> UUID {
+        struct User: Decodable { let id: UUID }
+        let user: User = try await send(method: "GET", path: "/me", query: [:], body: Optional<EmptyBody>.none)
+        return user.id
+    }
+
     // MARK: Trades
 
     public func propose(_ trade: Trade) async throws -> Trade {

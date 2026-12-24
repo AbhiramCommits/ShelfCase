@@ -129,8 +129,9 @@ public final class SyncEngine: @unchecked Sendable {
 
         let retriesBefore = (api as? APIClientMetricsReporting)?.metrics.retries ?? 0
 
-        await push(into: &report, passId: passId)
-        await pull(into: &report, passId: passId)
+        if await push(into: &report, passId: passId) {
+            await pull(into: &report, passId: passId)
+        }
 
         let retriesAfter = (api as? APIClientMetricsReporting)?.metrics.retries ?? 0
         report.retries = max(0, retriesAfter - retriesBefore)
@@ -158,13 +159,14 @@ public final class SyncEngine: @unchecked Sendable {
 
     // MARK: Push
 
-    private func push(into report: inout SyncReport, passId: String) async {
+    /// Returns false when the server cannot be reached. The rest of the pass would only run into the same timeouts.
+    private func push(into report: inout SyncReport, passId: String) async -> Bool {
         let pending: [CollectibleItem]
         do {
             pending = try await store.fetchPending()
         } catch {
             report.errors += 1
-            return
+            return true
         }
 
         for change in pending {
@@ -266,10 +268,15 @@ public final class SyncEngine: @unchecked Sendable {
                         "stillPending": "true",
                     ]
                 )
+                switch error {
+                case .transport, .timeout: return false
+                default: break
+                }
             } catch {
                 report.errors += 1
             }
         }
+        return true
     }
 
     /// Fetch the pinned key for a pending change, minting and persisting one the

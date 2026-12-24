@@ -75,6 +75,7 @@ struct CollectionGridView: View {
 
     private var filtered: [ItemEntity] {
         items.filter { item in
+            guard environment.isMine(item) else { return false }
             if let categoryFilter, item.category != categoryFilter { return false }
             if let gradeFilter, item.conditionGrade != gradeFilter { return false }
             guard !searchText.isEmpty else { return true }
@@ -220,6 +221,7 @@ enum CurrencyFormat {
     static func string(cents: Int) -> String {
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency
+        formatter.currencyCode = "USD"
         formatter.maximumFractionDigits = 2
         return formatter.string(from: NSNumber(value: Double(cents) / 100.0)) ?? "$\(Double(cents) / 100.0)"
     }

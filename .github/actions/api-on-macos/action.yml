@@ -1,0 +1,19 @@
+name: API on macOS
+description: Installs Postgres and the server's packages on a macOS runner, which has no service containers.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22.11.0
+        cache: npm
+        cache-dependency-path: server/package-lock.json
+    - shell: bash
+      run: |
+        (cd server && npm ci) &
+        packages=$!
+        brew list postgresql@16 >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install --quiet postgresql@16
+        bin="$(brew --prefix postgresql@16)/bin"
+        "$bin/initdb" -U runner --auth=trust -D "$RUNNER_TEMP/pg" >/dev/null
+        "$bin/pg_ctl" -w -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" start
+        wait "$packages"

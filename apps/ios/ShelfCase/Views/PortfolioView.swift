@@ -56,7 +56,7 @@ struct PortfolioView: View {
     }
 
     private var summary: PortfolioSummary {
-        Valuation.portfolioSummary(items: items.map(\.asDomain))
+        Valuation.portfolioSummary(items: items.filter(environment.isMine).map(\.asDomain))
     }
 
     private var gainTint: Color {

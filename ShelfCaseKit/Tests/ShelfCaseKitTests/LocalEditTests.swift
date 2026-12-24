@@ -112,6 +112,8 @@ struct LocalEditTests {
         let engine = engine(transport)
         _ = await engine.sync()
         await server.remoteUpdate(id: item.id, notes: "from the web", estimatedValueCents: 5)
+        // Server times are rounded to milliseconds; the local edits have to be clearly later.
+        try await Task.sleep(for: .milliseconds(5))
 
         var first = try #require(try await store.item(id: item.id))
         first.notes = "first"

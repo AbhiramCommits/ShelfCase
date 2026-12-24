@@ -87,110 +87,78 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  ios:
-    name: ios
-    # Swift Testing (`import Testing`) ships with Xcode 16+. The macos-14
-    # image defaults to Xcode 15.x, where the module does not exist.
+  kit:
+    name: sync engine
     runs-on: macos-15
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Report the toolchain
-        run: |
-          swift --version
-          xcodebuild -version
-          xcodebuild -showsdks | grep -i iphonesimulator || true
-
-      # Simulator device names change between runner images, so pick the
-      # first available iPhone instead of hardcoding a model.
-      - name: Pick an iPhone simulator
-        run: |
-          SIM=$(xcrun simctl list devices available | sed -nE 's/^ +(iPhone [0-9][^(]*[^ (]) \(.*/\1/p' | head -n1)
-          if [ -z "$SIM" ]; then
-            echo "No available iPhone simulator on this runner" >&2
-            xcrun simctl list devices available
-            exit 1
-          fi
-          echo "Using simulator: $SIM"
-          echo "SIM=$SIM" >> "$GITHUB_ENV"
-
-      - name: Cache SwiftPM build products
-        uses: actions/cache@v4
-        with:
-          path: |
-            ShelfCaseKit/.build
-            ~/Library/Caches/org.swift.swiftpm
-          key: ${{ runner.os }}-spm-${{ hashFiles('ShelfCaseKit/Package.swift') }}
-          restore-keys: ${{ runner.os }}-spm-
-
-      - name: Install XcodeGen
-        run: |
-          brew update >/dev/null 2>&1 || true
-          brew install xcodegen
-          xcodegen --version
-
-      # Full Xcode 16 is present on this runner, so Swift Testing and XCTest
-      # both work and no plugin-path workaround is needed here.
-      - name: ShelfCaseKit tests with coverage
+      - name: Tests with coverage
         working-directory: ShelfCaseKit
         run: swift test --enable-code-coverage
 
-      - name: ShelfCaseKit release build (also builds the soak harness)
-        working-directory: ShelfCaseKit
-        run: swift build -c release
-
-      - name: Sync soak — 200 randomised offline/online cycles
+      - name: Sync soak, 200 random offline and online cycles
         run: ./scripts/sync-soak.sh --cycles 200 --seed 20261016
 
-      - name: Defect reproduction harness
+      - name: Reproduce the fixed sync defects
         run: ./scripts/repro.sh --runs 50 --skip-baseline
 
-      - name: Generate the Xcode project
-        working-directory: apps/ios
-        run: xcodegen generate
+  networks:
+    name: bad networks
+    runs-on: macos-15
+    env:
+      DATABASE_URL: postgres://runner@localhost:5432/postgres
+      LOG_LEVEL: silent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/api-on-macos
 
-      - name: Build the app for the iOS Simulator
-        working-directory: apps/ios
+      - name: Two phones over 3G, Edge, a very bad network and dropouts
         run: |
-          set -o pipefail
-          xcodebuild build \
-            -project ShelfCase.xcodeproj \
-            -scheme ShelfCase \
-            -destination "platform=iOS Simulator,name=$SIM" \
-            CODE_SIGNING_ALLOWED=NO \
-            ONLY_ACTIVE_ARCH=NO
+          ./scripts/start-api.sh
+          ./scripts/bad-networks.sh 60
 
-      - name: Run the app unit tests
-        working-directory: apps/ios
-        run: |
-          set -o pipefail
-          xcodebuild test \
-            -project ShelfCase.xcodeproj \
-            -scheme ShelfCase \
-            -destination "platform=iOS Simulator,name=$SIM" \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Capture a simulator screenshot
-        if: success()
-        working-directory: apps/ios
-        run: |
-          set -euo pipefail
-          APP_DIR=$(xcodebuild -project ShelfCase.xcodeproj -scheme ShelfCase \
-            -destination "platform=iOS Simulator,name=$SIM" -showBuildSettings \
-            | awk -F' = ' '/ BUILT_PRODUCTS_DIR /{print $2; exit}' | xargs)
-          xcrun simctl boot "$SIM" || true
-          xcrun simctl install booted "$APP_DIR/ShelfCase.app"
-          xcrun simctl launch booted com.shelfcase.app
-          sleep 5
-          mkdir -p "$GITHUB_WORKSPACE/docs/screenshots"
-          xcrun simctl io booted screenshot "$GITHUB_WORKSPACE/docs/screenshots/01-collection.png"
-
-      - name: Upload screenshots
-        if: success()
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: ios-screenshots
-          path: docs/screenshots/*.png
-          if-no-files-found: ignore
+          name: network-results
+          path: results/networks/
+          retention-days: 7
+
+  app:
+    name: app
+    runs-on: macos-15
+    env:
+      DATABASE_URL: postgres://runner@localhost:5432/postgres
+      LOG_LEVEL: info
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/api-on-macos
+
+      # Simulator names change between runner images.
+      - name: Pick and start an iPhone simulator
+        run: |
+          SIM=$(xcrun simctl list devices available | sed -nE 's/^ +(iPhone [0-9][^(]*[^ (]) \(.*/\1/p' | head -n1)
+          test -n "$SIM"
+          echo "SIM=$SIM" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM"
+          brew install --quiet xcodegen
+
+      - name: Unit and UI tests against the real API
+        run: ./scripts/ui-tests.sh "$SIM"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: apps/ios/build/screenshots/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-results
+          path: |
+            apps/ios/build/tests.xcresult
+            server/var/*.log
           retention-days: 7

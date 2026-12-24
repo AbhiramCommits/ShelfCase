@@ -5,6 +5,7 @@ import ShelfCaseKit
 @main
 struct ShelfCaseApp: App {
     @StateObject private var environment = AppEnvironment()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +14,9 @@ struct ShelfCaseApp: App {
                 .task { await environment.start() }
         }
         .modelContainer(environment.modelContainer)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await environment.syncNow() } }
+        }
     }
 }
 
@@ -20,6 +24,13 @@ struct RootView: View {
     @EnvironmentObject private var environment: AppEnvironment
 
     var body: some View {
+        VStack(spacing: 0) {
+            OfflineBanner()
+            tabs
+        }
+    }
+
+    private var tabs: some View {
         TabView {
             CollectionGridView()
                 .tabItem { Label("Collection", systemImage: "square.grid.2x2") }
@@ -33,7 +44,6 @@ struct RootView: View {
             DiagnosticsView()
                 .tabItem { Label("Diagnostics", systemImage: "waveform.path.ecg") }
         }
-        .overlay(alignment: .top) { OfflineBanner() }
     }
 }
 
@@ -44,15 +54,17 @@ struct OfflineBanner: View {
 
     var body: some View {
         let monitor = environment.network
-        if !monitor.isOnline || environment.pendingChangeCount > 0 {
+        let failing = environment.lastSyncError != nil
+        if !monitor.isOnline || failing || environment.pendingChangeCount > 0 {
             HStack(spacing: 8) {
                 Image(systemName: monitor.isOnline ? "arrow.triangle.2.circlepath" : "wifi.slash")
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(monitor.isOnline ? "Syncing" : "Offline")
+                    Text(!monitor.isOnline ? "Offline" : failing ? "Waiting for the server" : "Syncing")
                         .font(.caption.weight(.semibold))
                     if environment.pendingChangeCount > 0 {
                         Text("\(environment.pendingChangeCount) change(s) queued")
                             .font(.caption2)
+                            .accessibilityIdentifier("queued-changes")
                     }
                 }
                 Spacer()

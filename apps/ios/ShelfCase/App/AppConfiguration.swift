@@ -38,9 +38,15 @@ public enum AppConfiguration {
         UserDefaults.standard.set(token, forKey: Keys.token)
     }
 
+    public static var cachedUserId: UUID? {
+        get { UserDefaults.standard.string(forKey: Keys.userId).flatMap(UUID.init) }
+        set { UserDefaults.standard.set(newValue?.uuidString, forKey: Keys.userId) }
+    }
+
     private enum Keys {
         static let baseURL = "shelfcase.apiBaseURL"
         static let token = "shelfcase.apiToken"
+        static let userId = "shelfcase.userId"
     }
 }
 
@@ -53,7 +59,6 @@ public enum APIClientFactory {
         session: URLSession? = nil
     ) -> URLSessionAPIClient {
         let configuration = URLSessionConfiguration.default
-        configuration.waitsForConnectivity = true
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 60
         let resolvedSession = session ?? URLSession(configuration: configuration)

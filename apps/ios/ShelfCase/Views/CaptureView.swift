@@ -18,7 +18,6 @@ import PhotosUI
 struct CaptureView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
 
     @State private var title = ""
     @State private var setName = ""
@@ -79,10 +78,10 @@ struct CaptureView: View {
                 }
 
                 Section("Money") {
-                    TextField("Purchase price (cents)", text: $purchasePrice)
-                        .keyboardType(.numberPad)
-                    TextField("Estimated value (cents)", text: $estimatedValue)
-                        .keyboardType(.numberPad)
+                    TextField("Purchase price", text: $purchasePrice)
+                        .keyboardType(.decimalPad)
+                    TextField("Estimated value", text: $estimatedValue)
+                        .keyboardType(.decimalPad)
                 }
 
                 Section("Notes") {
@@ -189,29 +188,28 @@ struct CaptureView: View {
     }
 
     private func save() {
+        guard let paid = Money.cents(from: purchasePrice), let value = Money.cents(from: estimatedValue) else {
+            errorMessage = "Enter prices like 12.50."
+            return
+        }
         let item = CollectibleItem(
             title: title.trimmingCharacters(in: .whitespacesAndNewlines),
             setName: setName.trimmingCharacters(in: .whitespacesAndNewlines),
             category: category,
             conditionGrade: grade,
-            purchasePriceCents: Int(purchasePrice) ?? 0,
-            estimatedValueCents: Int(estimatedValue) ?? 0,
-            acquiredAt: Date(),
+            purchasePriceCents: paid,
+            estimatedValueCents: value,
             notes: notes,
-            imageLocalPath: imagePath,
-            updatedAt: Date(),
-            version: 1,
-            syncState: .pendingCreate
+            imageLocalPath: imagePath
         )
-
-        modelContext.insert(ItemEntity(domain: item))
-        try? modelContext.save()
-
         Task {
-            await environment.refreshPendingCount()
-            await environment.syncNow()
+            do {
+                try await environment.save(item)
+                dismiss()
+            } catch {
+                errorMessage = "The item could not be saved: \(error.localizedDescription)"
+            }
         }
-        dismiss()
     }
 }
 
@@ -262,11 +260,12 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
     private let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    /// Starting and stopping blocks, and must not overlap.
+    private let sessionQueue = DispatchQueue(label: "com.shelfcase.app.camera")
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        configureSession()
 
         let cancel = UIButton(type: .system)
         cancel.setTitle("Cancel", for: .normal)
@@ -286,6 +285,22 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
             shutter.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             shutter.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
         ])
+
+        AVCaptureDevice.requestAccess(for: .video) { granted in
+            DispatchQueue.main.async { [weak self] in
+                if granted { self?.configureSession() } else { self?.showCameraDenied() }
+            }
+        }
+    }
+
+    private func showCameraDenied() {
+        let label = UILabel(frame: view.bounds.insetBy(dx: 32, dy: 0))
+        label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        label.text = "Allow camera access for ShelfCase in Settings to take a photo."
+        label.textColor = .white
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        view.insertSubview(label, at: 0)
     }
 
     override func viewDidLayoutSubviews() {
@@ -295,16 +310,18 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if !session.isRunning {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.session.startRunning()
-            }
-        }
+        start()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if session.isRunning { session.stopRunning() }
+        sessionQueue.async { [session] in session.stopRunning() }
+    }
+
+    private func start() {
+        sessionQueue.async { [session] in
+            if !session.inputs.isEmpty, !session.isRunning { session.startRunning() }
+        }
     }
 
     private func configureSession() {
@@ -320,11 +337,15 @@ final class CameraViewController: UIViewController, AVCapturePhotoCaptureDelegat
 
         let layer = AVCaptureVideoPreviewLayer(session: session)
         layer.videoGravity = .resizeAspectFill
-        view.layer.addSublayer(layer)
+        layer.frame = view.bounds
+        view.layer.insertSublayer(layer, at: 0)
         previewLayer = layer
+        start()
     }
 
     @objc private func captureTapped() {
+        // Without an active connection this call crashes the app.
+        guard output.connection(with: .video)?.isActive == true else { return }
         output.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
     }
 

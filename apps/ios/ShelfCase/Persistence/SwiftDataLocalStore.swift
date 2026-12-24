@@ -28,6 +28,25 @@ public actor SwiftDataLocalStore: LocalStore {
         try save()
     }
 
+    public func saveLocalEdit(_ item: CollectibleItem) async throws {
+        let existing = try entity(id: item.id)
+        let edited = item.queuedEdit(over: existing?.asDomain)
+        if let existing {
+            existing.apply(edited)
+            existing.idempotencyKey = nil
+        } else {
+            context.insert(ItemEntity(domain: edited))
+        }
+        try save()
+    }
+
+    public func deleteLocally(id: UUID) async throws {
+        guard let existing = try entity(id: id) else { return }
+        existing.apply(existing.asDomain.queuedDelete())
+        existing.idempotencyKey = nil
+        try save()
+    }
+
     public func item(id: UUID) async throws -> CollectibleItem? {
         try entity(id: id)?.asDomain
     }
@@ -73,33 +92,11 @@ public actor SwiftDataLocalStore: LocalStore {
         try save()
     }
 
-    public func markSynced(
-        id: UUID,
-        serverId: UUID,
-        serverVersion: Int,
-        serverUpdatedAt: Date
-    ) async throws {
-        guard let existing = try entity(id: id) else { return }
-
-        if serverId != id {
-            // The server minted the identity: re-key the local row so both sides
-            // agree from now on.
-            let replacement = ItemEntity(domain: existing.asDomain)
-            replacement.id = serverId
-            replacement.version = serverVersion
-            replacement.updatedAt = serverUpdatedAt
-            replacement.syncStateRaw = SyncState.synced.rawValue
-            replacement.idempotencyKey = nil
-            context.delete(existing)
-            context.insert(replacement)
-        } else {
-            existing.version = serverVersion
-            existing.updatedAt = serverUpdatedAt
-            existing.syncStateRaw = SyncState.synced.rawValue
-            // The change is resolved, so its key is retired. A later edit gets a
-            // fresh one.
-            existing.idempotencyKey = nil
-        }
+    public func markSynced(pushed: CollectibleItem, server: CollectibleItem) async throws {
+        guard let existing = try entity(id: pushed.id) else { return }
+        existing.apply(existing.asDomain.afterPush(of: pushed, server: server))
+        // The request is answered, so its key is retired. A later change gets a new one.
+        existing.idempotencyKey = nil
         try save()
     }
 
@@ -110,13 +107,6 @@ public actor SwiftDataLocalStore: LocalStore {
     public func setPendingIdempotencyKey(_ key: String?, forItem id: UUID) async throws {
         guard let existing = try entity(id: id) else { return }
         existing.idempotencyKey = key
-        try save()
-    }
-
-    public func markAllDeletedLocally(id: UUID) async throws {
-        guard let existing = try entity(id: id) else { return }
-        existing.isSoftDeleted = true
-        existing.syncStateRaw = SyncState.synced.rawValue
         try save()
     }
 

@@ -9,6 +9,10 @@ struct Options {
     var runs = 100
     var seed: UInt64 = 20_261_016
     var trace = false
+    var api = "http://127.0.0.1:4000"
+    var seconds = 40
+    /// Only a label for the result of the live scenario.
+    var network = "normal"
     var verbose = false
     /// Server-side create behaviour. `replay` is the fixed Express route,
     /// `reject` is the pre-fix route (raw unique-violation 500).
@@ -30,6 +34,9 @@ struct Options {
             case "--seed": options.seed = UInt64(value() ?? "") ?? options.seed
             case "--create-semantics":
                 options.createSemantics = (value() == "reject") ? .rejectDuplicateId : .replayExistingRow
+            case "--api": options.api = value() ?? options.api
+            case "--seconds": options.seconds = Int(value() ?? "") ?? options.seconds
+            case "--network": options.network = value() ?? options.network
             case "--trace": options.trace = true
             case "--verbose": options.verbose = true
             case "--help", "-h":
@@ -48,7 +55,7 @@ struct Options {
         ShelfCaseSyncSoak — reproducible offline-first sync harness
 
         USAGE:
-          ShelfCaseSyncSoak --scenario <soak|duplicates|tombstones> [options]
+          ShelfCaseSyncSoak --scenario <soak|duplicates|tombstones|live> [options]
 
         OPTIONS:
           --cycles N              soak cycles (default 200)
@@ -65,6 +72,8 @@ struct Options {
                        Reports deletes that never reached the client.
           soak         Randomised offline/online cycles against the real sync engine,
                        then a drain, then divergence + sync latency percentiles.
+          live         Two phones against the real API (--api URL --seconds N --network LABEL).
+                       Prints JSON, exits 1 if anything was lost, doubled or differs.
         """
 }
 
@@ -501,6 +510,10 @@ switch options.scenario {
 case "duplicates": output = await scenarioDuplicates(options: options)
 case "tombstones": output = await scenarioTombstones(options: options)
 case "soak": output = await scenarioSoak(options: options)
+case "live":
+    let live = await scenarioLive(options: options)
+    print(live.text)
+    exit(live.ok ? 0 : 1)
 default:
     FileHandle.standardError.write("unknown scenario: \(options.scenario)\n".data(using: .utf8)!)
     exit(2)
