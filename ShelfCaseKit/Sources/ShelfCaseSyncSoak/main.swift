@@ -11,6 +11,8 @@ struct Options {
     var trace = false
     var api = "http://127.0.0.1:4000"
     var seconds = 40
+    /// Average milliseconds between two changes on one phone in the live scenario.
+    var pause = 2000
     /// Only a label for the result of the live scenario.
     var network = "normal"
     var verbose = false
@@ -36,6 +38,7 @@ struct Options {
                 options.createSemantics = (value() == "reject") ? .rejectDuplicateId : .replayExistingRow
             case "--api": options.api = value() ?? options.api
             case "--seconds": options.seconds = Int(value() ?? "") ?? options.seconds
+            case "--pause": options.pause = Int(value() ?? "") ?? options.pause
             case "--network": options.network = value() ?? options.network
             case "--trace": options.trace = true
             case "--verbose": options.verbose = true

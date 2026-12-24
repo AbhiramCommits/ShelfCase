@@ -106,6 +106,7 @@ jobs:
   networks:
     name: bad networks
     runs-on: macos-15
+    timeout-minutes: 60
     env:
       DATABASE_URL: postgres://runner@localhost:5432/postgres
       LOG_LEVEL: silent
@@ -128,6 +129,7 @@ jobs:
   app:
     name: app
     runs-on: macos-15
+    timeout-minutes: 40
     env:
       DATABASE_URL: postgres://runner@localhost:5432/postgres
       LOG_LEVEL: info

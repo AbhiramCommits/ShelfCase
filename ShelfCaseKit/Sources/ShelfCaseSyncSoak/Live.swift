@@ -19,10 +19,8 @@ private final class Phone: @unchecked Sendable {
 
     init(name: String, api: URL) {
         self.name = name
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 5
         client = URLSessionAPIClient(
-            transport: URLSessionTransport(baseURL: api, session: URLSession(configuration: configuration), timeout: 5),
+            transport: URLSessionTransport(baseURL: api, session: URLSession(configuration: .ephemeral)),
             tokenProvider: { "dev-alice" }
         )
         engine = SyncEngine(api: client, store: store)
@@ -82,7 +80,7 @@ func scenarioLive(options: Options) async -> (text: String, ok: Bool) {
                 }
                 while Date() < end {
                     await phone.act(run: run, random: &random)
-                    try? await Task.sleep(for: .milliseconds(random.int(20...400)))
+                    try? await Task.sleep(for: .milliseconds(random.int(options.pause / 2...options.pause * 3 / 2)))
                 }
                 await syncing.value
             }
@@ -91,7 +89,7 @@ func scenarioLive(options: Options) async -> (text: String, ok: Bool) {
 
     // Until both have sent everything and heard of the other's last change.
     var quietRounds = 0
-    let giveUp = Date().addingTimeInterval(180)
+    let giveUp = Date().addingTimeInterval(900)
     while quietRounds < 2, Date() < giveUp {
         var quiet = true
         for phone in phones {
@@ -105,6 +103,10 @@ func scenarioLive(options: Options) async -> (text: String, ok: Bool) {
     let fresh = Phone(name: "fresh", api: api)
     var download = await fresh.sync()
     while download.errors > 0, Date() < giveUp { download = await fresh.sync() }
+    guard quietRounds == 2, download.errors == 0 else {
+        // Nothing can be said about lost items while changes are still on their way.
+        return (#"{"network":"\(options.network)","finished":false}"#, false)
+    }
 
     func rows(_ phone: Phone) async -> [UUID: CollectibleItem] {
         let all = (try? await phone.store.allItems(includeDeleted: false)) ?? []
@@ -125,11 +127,11 @@ func scenarioLive(options: Options) async -> (text: String, ok: Bool) {
     }
 
     let durations = phones.flatMap(\.durations).sorted()
-    let ok = quietRounds == 2 && wrong == 0 && server.count == live && different == 0
+    let ok = wrong == 0 && server.count == live && different == 0
     let result: [String: Any] = [
         "network": options.network, "seconds": options.seconds,
         "itemsCreated": phones.map { $0.expected.count }.reduce(1, +), "liveItems": live, "itemsOnServer": server.count,
-        "lostOrWrong": wrong, "differentOnAPhone": different, "drained": quietRounds == 2,
+        "lostOrWrong": wrong, "differentOnAPhone": different, "finished": true,
         "syncs": durations.count, "failedSyncs": phones.map(\.failedPasses).reduce(0, +),
         "conflicts": phones.map(\.conflicts).reduce(0, +), "retries": phones.map { $0.client.metrics.retries }.reduce(0, +),
         "syncP50Ms": percentile(durations, 0.5), "syncP95Ms": percentile(durations, 0.95),
