@@ -27,7 +27,8 @@ final class FlowTests: XCTestCase {
         // Photos are labelled "Photo, <date>". The placeholder icons behind the picker are just "Photo".
         let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo, '")).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 60))
-        photo.tap()
+        // The picker belongs to iOS, which can report a photo in plain view as "not hittable". A tap on its position works.
+        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.textFields["Title"].waitForExistence(timeout: 20))
         fill("Title", tag)
         fill("Purchase price", "12.50")
@@ -180,6 +181,8 @@ final class FlowTests: XCTestCase {
     private func open(_ title: String) {
         XCTAssertTrue(card(title).waitForExistence(timeout: 20))
         card(title).tap()
+        // While the list slides back after a refresh, iOS takes a tap as "stop scrolling".
+        if !app.navigationBars[title].waitForExistence(timeout: 5) { card(title).tap() }
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
     }
 
