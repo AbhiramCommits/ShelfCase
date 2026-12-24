@@ -495,7 +495,7 @@ let options = Options.parse(Array(CommandLine.arguments.dropFirst()))
 
 /// When `--trace` is passed, every `TraceEvent` from the engine and the API
 /// client is printed as a real log line with a timestamp, a request id and a
-/// retry count. This is the exact output quoted in docs/DEBUGGING.md.
+/// retry count.
 let globalTrace: TraceSink? =
     options.trace
     ? TraceSink { event in

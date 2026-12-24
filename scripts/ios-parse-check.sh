@@ -2,22 +2,8 @@
 #
 # Syntax-checks every iOS app source without Xcode.
 #
-# WHY THIS EXISTS
-# ---------------
-# This machine has Command Line Tools only. Two things are therefore impossible
-# here:
-#   1. `xcodebuild` — the iOS SDK is not installed.
-#   2. Type-checking the app at all — the CLT toolchain ships `Testing.framework`
-#      but *not* `SwiftDataMacros`, so `@Model` cannot be expanded:
-#        error: external macro implementation type
-#        'SwiftDataMacros.PersistentModelMacro' could not be found for macro 'Model()'
-#      (see docs/ENVIRONMENT.md).
-#
-# `swift-frontend -parse` needs no macro plugins and no SDK modules, so it still
-# catches syntax errors, unbalanced braces, bad string interpolation and
-# malformed declarations across every app source. That is a real check, and it is
-# the strongest one available on this machine. Type-checking and building the app
-# happen on CI (macos-14) and in Xcode.
+# The Command Line Tools cannot build the app: they lack the iOS SDK and the SwiftData macros. Parsing needs
+# neither and still finds syntax errors. CI builds and tests the app with Xcode.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

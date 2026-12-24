@@ -67,7 +67,7 @@ else
   else
     echo
     echo "Nothing to do: archiving is impossible without Xcode. Re-run with --dry-run"
-    echo "to see the full plan, or install Xcode. See docs/ENVIRONMENT.md."
+    echo "to see the full plan, or install Xcode."
     exit 1
   fi
 fi

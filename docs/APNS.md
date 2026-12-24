@@ -1,10 +1,8 @@
 # APNs payload shape
 
-The iOS client registers with `UNUserNotificationCenter` and expects the backend
-to send **alert** pushes with a `kind` discriminator in the custom payload. The
-client never trusts payload contents for state; it treats a push as a hint to run
-`SyncEngine.sync()` and, for the two user-visible kinds, to raise a local
-notification (see `Notifications/PushRegistrar.swift`).
+**The server does not send pushes yet.** This is the format the app is ready to receive. A push is only a hint to sync:
+the app never stores what is in it. Sending needs an Apple Developer account and an APNs key. Until then, the app shows
+a local notification when a new item matches a wishlist.
 
 ## Common envelope
 
@@ -113,11 +111,3 @@ A silent push used to wake a client that has been offline for a while. Deliberat
 | Tap | `userNotificationCenter(_:didReceive:)` records a `push.opened` telemetry event |
 | Unknown `kind` or `schemaVersion > 1` | Ignored, except that a `syncNudge`-style silent push still triggers `sync()` |
 | All kinds | The push is a hint only. Fresh state always comes from `GET /sync/pull`; the payload is never written into SwiftData directly. |
-
-## What still requires credentials
-
-Producing a real device token and sending these payloads requires an Apple
-Developer account: an APNs auth key (`.p8`), the team id, and the key id. Locally
-the client only exercises the *local* notification paths, which is why the app
-also raises a local notification at the moment `POST /items` returns
-`wishlistMatches` — that path works with no push entitlement at all.

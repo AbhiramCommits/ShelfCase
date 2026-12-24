@@ -8,7 +8,7 @@ import ShelfCaseKit
 ///
 /// They require full Xcode (the `SwiftDataMacros` plugin is not part of the
 /// Command Line Tools toolchain), so they run in Xcode or on CI, not via
-/// `swift test`. See docs/ENVIRONMENT.md.
+/// `swift test`.
 final class SwiftDataLocalStoreTests: XCTestCase {
 
     private func makeStore() throws -> (SwiftDataLocalStore, ModelContainer) {

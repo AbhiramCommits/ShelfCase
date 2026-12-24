@@ -2,8 +2,8 @@
 #
 # Runs the ShelfCaseKit test suite.
 #
-# This machine has Command Line Tools only (no full Xcode), which supplies the
-# bundled Swift Testing library but does not register its macro plugin
+# The Command Line Tools without Xcode supply the
+# bundled Swift Testing library but do not register its macro plugin
 # (`libTestingMacros.dylib`) on the default compiler plugin search path. This
 # wrapper locates the plugin and forwards it explicitly so `swift test` works
 # everywhere: on CI with full Xcode the flag is simply omitted.
