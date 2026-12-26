@@ -62,6 +62,7 @@ final class AppEnvironment: ObservableObject {
     let trades: TradeService
     let network = NetworkMonitor()
 
+    private let openedAt = Date()
     private var syncAgain = false
     private var failedPasses = 0
     private var retry: Task<Void, Never>?
@@ -104,7 +105,16 @@ final class AppEnvironment: ObservableObject {
     func start() async {
         await Telemetry.shared.configure(baseURL: AppConfiguration.baseURL)
         await refreshPendingCount()
+        await deleteUnusedPhotos()
         await syncNow()
+    }
+
+    private func deleteUnusedPhotos() async {
+        // If the real store did not open, no item is known and every photo would look unused.
+        guard !container.configurations.contains(where: \.isStoredInMemoryOnly),
+            let used = try? await store.photosInUse()
+        else { return }
+        _ = try? LocalImageStore.deleteUnused(keeping: used, olderThan: openedAt)
     }
 
     func isMine(_ item: ItemEntity) -> Bool {

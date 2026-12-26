@@ -202,17 +202,27 @@ struct SyncBadge: View {
 /// Loads a locally-stored image by its container-relative path.
 struct ThumbnailView: View {
     let path: String?
+    @State private var image: PlatformImage?
 
     var body: some View {
-        if let path, let image = LocalImageStore.loadImage(relativePath: path) {
-            // As an overlay the photo fills the space it gets. On its own it would widen the card.
-            Color.clear
-                .overlay { image.resizable().aspectRatio(contentMode: .fill) }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        } else {
-            Image(systemName: "photo")
-                .font(.largeTitle)
-                .foregroundStyle(.tertiary)
+        ZStack {
+            if let image {
+                // As an overlay the photo fills the space it gets. On its own it would widen the card.
+                Color.clear
+                    .overlay { Image(platformImage: image).resizable().aspectRatio(contentMode: .fill) }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                Image(systemName: "photo")
+                    .font(.largeTitle)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .task(id: path) {
+            guard let path else {
+                image = nil
+                return
+            }
+            image = await Task.detached { LocalImageStore.thumbnail(relativePath: path) }.value
         }
     }
 }

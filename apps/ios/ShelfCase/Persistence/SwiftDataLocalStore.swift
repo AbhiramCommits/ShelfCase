@@ -60,6 +60,12 @@ public actor SwiftDataLocalStore: LocalStore {
             .map(\.asDomain)
     }
 
+    /// Paths of all photos an item still needs. A deleted item keeps its photo until the server has confirmed the delete.
+    public func photosInUse() async throws -> Set<String> {
+        let items = try await allItems(includeDeleted: true)
+        return Set(items.filter { !$0.isDeleted || $0.syncState.isPending }.compactMap(\.imageLocalPath))
+    }
+
     public func fetchPending() async throws -> [CollectibleItem] {
         let pendingValues = SyncState.allCases.filter(\.isPending).map(\.rawValue)
         let descriptor = FetchDescriptor<ItemEntity>(
