@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import SwiftUI
 
 #if canImport(UIKit)
@@ -13,10 +14,13 @@ typealias PlatformImage = NSImage
 ///
 /// Relative paths matter: the container's absolute path changes between installs,
 /// and an absolute path persisted in SwiftData would silently point at nothing
-/// after an app update. Everything the UI does goes through `loadImage`, so the
+/// after an app update. Everything the UI does goes through `thumbnail`, so the
 /// absolute prefix is re-resolved on every read.
 enum LocalImageStore {
     static let directoryName = "ItemImages"
+    /// An iPhone takes 12 megapixel photos. A card is easy to read at this size, for about a third of the space.
+    static let maxPixels: CGFloat = 2048
+    private static let thumbnails = NSCache<NSString, PlatformImage>()
 
     enum StoreError: LocalizedError {
         case encodingFailed
@@ -66,17 +70,26 @@ enum LocalImageStore {
         return "\(directoryName)/\(fileName)"
     }
 
-    static func loadImage(relativePath: String) -> Image? {
-        guard let data = try? Data(contentsOf: absoluteURL(for: relativePath)) else { return nil }
+    /// A small copy for lists. Reads only as much of the file as it needs, so call it off the main thread.
+    static func thumbnail(relativePath: String, maxPixels: Int = 700) -> PlatformImage? {
+        let key = "\(relativePath)@\(maxPixels)" as NSString
+        if let cached = thumbnails.object(forKey: key) { return cached }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ]
+        guard let source = CGImageSourceCreateWithURL(absoluteURL(for: relativePath) as CFURL, nil),
+            let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { return nil }
         #if canImport(UIKit)
-        guard let image = UIImage(data: data) else { return nil }
-        return Image(uiImage: image)
-        #elseif canImport(AppKit)
-        guard let image = NSImage(data: data) else { return nil }
-        return Image(nsImage: image)
+        let image = UIImage(cgImage: small)
         #else
-        return nil
+        let image = NSImage(cgImage: small, size: .zero)
         #endif
+        thumbnails.setObject(image, forKey: key)
+        return image
     }
 
     static func absoluteURL(for relativePath: String) -> URL {
@@ -94,6 +107,24 @@ enum LocalImageStore {
         try? FileManager.default.removeItem(at: absoluteURL(for: relativePath))
     }
 
+    /// Deletes photos that belong to no item: the item was deleted, or the photo was retaken or never saved.
+    /// Photos newer than `cutoff` stay, because their item may still be on the capture screen.
+    @discardableResult
+    static func deleteUnused(keeping used: Set<String>, olderThan cutoff: Date, in folder: URL? = nil) throws -> Int {
+        let folder = try folder ?? directoryURL()
+        let keep = Set(used.map { ($0 as NSString).lastPathComponent })
+        var deleted = 0
+        for file in try FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
+        where !keep.contains(file.lastPathComponent) {
+            let modified = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            guard let modified, modified < cutoff else { continue }
+            try FileManager.default.removeItem(at: file)
+            deleted += 1
+        }
+        return deleted
+    }
+
     static func availableCapacityBytes() -> Int {
         let url = (try? directoryURL()) ?? URL(fileURLWithPath: NSTemporaryDirectory())
         let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
@@ -102,9 +133,24 @@ enum LocalImageStore {
 
     // MARK: Encoding
 
+    #if canImport(UIKit)
+    private static func shrunk(_ image: UIImage) -> UIImage {
+        let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        let factor = maxPixels / max(pixels.width, pixels.height, 1)
+        guard factor < 1 else { return image }
+        let size = CGSize(width: (pixels.width * factor).rounded(), height: (pixels.height * factor).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+    #endif
+
     private static func encode(_ image: PlatformImage, quality: CGFloat) -> Data? {
         #if canImport(UIKit)
-        return image.jpegData(compressionQuality: quality)
+        return shrunk(image).jpegData(compressionQuality: quality)
         #elseif canImport(AppKit)
         guard let tiff = image.tiffRepresentation,
             let rep = NSBitmapImageRep(data: tiff)

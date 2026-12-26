@@ -3,7 +3,7 @@
 An iPhone app for a collection of cards, figures and vinyl: photograph an item, grade it, follow its price, and trade
 with other collectors. It works without a connection and syncs later with a TypeScript and PostgreSQL API.
 
-Runs on iOS 17 in the simulator, with Node 22 and PostgreSQL 16. It has not been on a real iPhone yet.
+Runs on iOS 17 or later, with Node 22 and PostgreSQL 16. Tested in the simulator and on an iPhone 15 with iOS 27.2.
 
 | Collection | Add an item | Item | Offline, two changes queued |
 |---|---|---|---|
@@ -58,18 +58,28 @@ One run each. In the last one the app had to resend 10 times, and a single sync 
 Using the app and testing sync turned up more: five cases where an edit disappeared, changes the feed skipped, and an
 API that let any user edit anyone's items. [docs/DEBUGGING.md](docs/DEBUGGING.md) explains each one.
 
+**On a real iPhone.** I used the app on an iPhone 15, with the API on my Mac over Wi-Fi: took photos with the camera, added, edited
+and deleted items, and accepted a trade. Then I added one item and edited another in airplane mode, closed the app and opened it again.
+Both changes were still queued. When Wi-Fi came back, each arrived once, and phone and server both had 50 items.
+
+It showed two problems the simulator had hidden, because the simulator has no camera. Both are fixed:
+
+| | Before | After |
+|---|---|---|
+| Photo of a deleted item | Stayed on the phone for good | Removed the next time the app opens |
+| Size of a photo | 1.9 and 2.4 MB, 12 megapixels, loaded whole for every tile | 0.7 MB, 3 megapixels, with small copies for the tiles |
+
 ## What is tested
 
 | | |
 |---|---|
 | Sync engine | 58 tests, and 200 random offline and online cycles that must end with both sides equal |
 | Server | 87 tests against PostgreSQL |
-| App | 12 unit tests, and 7 UI tests in the simulator against the real API: add an item with a photo, edit offline and restart, lose a reply, delete, price history, propose a trade, accept a trade |
+| App | 15 unit tests, also run on the iPhone, and 7 UI tests in the simulator against the real API: add an item with a photo, edit offline and restart, lose a reply, delete, price history, propose a trade, accept a trade |
 
 CI runs all of it on every pull request.
 
-**Not tested:** the camera on a real iPhone, push notifications and TestFlight, which need a device and an Apple
-Developer account.
+**Not tested:** push notifications and TestFlight, which need a paid Apple Developer account, and any iPhone other than that one.
 
 ## Run it
 
@@ -81,8 +91,17 @@ npm run migrate && npm run seed && npm run dev
 cd apps/ios && xcodegen generate && open ShelfCase.xcodeproj      # needs Xcode 16
 ```
 
-The app signs in as `dev-alice` on `http://localhost:4000`. To use another address, add
-`ShelfCaseAPIBaseURL` to the app's `info` properties in `apps/ios/project.yml`.
+The app signs in as `dev-alice` on `http://localhost:4000`.
+
+On a real iPhone, with a free Apple account signed in to Xcode, Developer Mode on, and the phone on the Mac's Wi-Fi:
+
+```bash
+xcrun devicectl list devices               # shows the phone's UDID
+DEVELOPMENT_TEAM=<team id> BUNDLE_ID=<an id of your own> ./scripts/iphone.sh <udid>
+```
+
+The first time, trust yourself under Settings > General > VPN & Device Management, then allow local network access. While the API
+runs, anyone on the same Wi-Fi can use it with the development tokens.
 
 ```bash
 ./scripts/swift-test.sh                    # sync engine, works without Xcode
@@ -107,5 +126,7 @@ DATABASE_URL=postgres://shelfcase:shelfcase@localhost:55432/shelfcase ./scripts/
 - A growing number is not a safe cursor. Change 11 can be committed before change 10, and a phone that has seen 11
   never asks for 10 again.
 - An "it synced" flag should mean "what I sent is still what I have", not "the server answered".
+- The simulator has no camera, so my tests only ever saw small pictures. The first real photo was 12 megapixels, and deleting its
+  item left it on the phone. The function to delete a photo existed, but nothing called it.
 - My tests had passed on an app nobody had used. Going through it the way a person would showed that wishlists were never
   sent to the server, prices had to be typed in cents, and the trade screen asked for a raw user id.

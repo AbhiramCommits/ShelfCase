@@ -188,18 +188,92 @@ final class LocalImageStoreTests: XCTestCase {
         let path = try LocalImageStore.save(image: image)
         XCTAssertFalse(path.hasPrefix("/"), "the stored path must be container-relative")
         XCTAssertTrue(FileManager.default.fileExists(atPath: LocalImageStore.absoluteURL(for: path).path))
-        XCTAssertNotNil(LocalImageStore.loadImage(relativePath: path))
+        XCTAssertNotNil(LocalImageStore.thumbnail(relativePath: path))
 
         LocalImageStore.delete(relativePath: path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: LocalImageStore.absoluteURL(for: path).path))
     }
 }
 
+final class PhotoTests: XCTestCase {
+
+    /// The iPhone camera stores the picture sideways, with a note on how to turn it.
+    func testACameraPhotoIsShrunkAndStaysUpright() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let sideways = UIGraphicsImageRenderer(size: CGSize(width: 4032, height: 3024), format: format).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4032, height: 3024))
+            // The left side of the stored picture is the top of the photo.
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2016, height: 3024))
+        }
+        let photo = UIImage(cgImage: try XCTUnwrap(sideways.cgImage), scale: 1, orientation: .right)
+
+        let path = try LocalImageStore.save(image: photo)
+        defer { LocalImageStore.delete(relativePath: path) }
+
+        let saved = try XCTUnwrap(UIImage(contentsOfFile: LocalImageStore.absoluteURL(for: path).path))
+        XCTAssertEqual(saved.size, CGSize(width: 1536, height: 2048))
+        let small = try XCTUnwrap(LocalImageStore.thumbnail(relativePath: path))
+        XCTAssertEqual(small.size, CGSize(width: 525, height: 700))
+        XCTAssertTrue(try isRed(small, atHeight: 0.1), "the top of the photo should be red")
+        XCTAssertFalse(try isRed(small, atHeight: 0.9), "the bottom of the photo should be blue")
+    }
+
+    private func isRed(_ image: UIImage, atHeight height: CGFloat) throws -> Bool {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let row = CGRect(x: cgImage.width / 2, y: Int(CGFloat(cgImage.height) * height), width: 1, height: 1)
+        context.draw(try XCTUnwrap(cgImage.cropping(to: row)), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return pixel[0] > pixel[2]
+    }
+
+    func testOnlyOldPhotosWithoutAnItemAreDeleted() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let now = Date()
+        for (name, age) in [("used.jpg", 100.0), ("unused.jpg", 100.0), ("just-taken.jpg", -5.0)] {
+            let file = folder.appendingPathComponent(name)
+            try Data([1]).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: file.path)
+        }
+
+        XCTAssertEqual(try LocalImageStore.deleteUnused(keeping: ["ItemImages/used.jpg"], olderThan: now, in: folder), 1)
+
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertEqual(Set(left), ["used.jpg", "just-taken.jpg"])
+    }
+
+    func testADeletedItemKeepsItsPhotoUntilTheServerKnows() async throws {
+        let store = SwiftDataLocalStore(container: try ShelfCaseSchema.makeContainer(inMemory: true))
+        let item = CollectibleItem(title: "Card", imageLocalPath: "ItemImages/card.jpg")
+        try await store.saveLocalEdit(item)
+        try await store.deleteLocally(id: item.id)
+        let whileQueued = try await store.photosInUse()
+        XCTAssertEqual(whileQueued, ["ItemImages/card.jpg"])
+
+        let loaded = try await store.item(id: item.id)
+        var gone = try XCTUnwrap(loaded)
+        gone.syncState = .synced
+        try await store.upsert(gone)
+        let afterwards = try await store.photosInUse()
+        XCTAssertTrue(afterwards.isEmpty)
+    }
+}
+
 final class AppConfigurationTests: XCTestCase {
 
-    func testBaseURLFallsBackToLocalhostAndHonoursUserDefaults() {
+    func testBaseURLUsesTheBuiltInAddressAndHonoursUserDefaults() {
         AppConfiguration.setBaseURL(nil)
-        XCTAssertEqual(AppConfiguration.baseURL, AppConfiguration.fallbackBaseURL)
+        // Builds for a real iPhone carry the Mac's address, others leave it empty.
+        let builtIn = (Bundle.main.object(forInfoDictionaryKey: "ShelfCaseAPIBaseURL") as? String).flatMap(URL.init)
+        XCTAssertEqual(AppConfiguration.baseURL, builtIn ?? AppConfiguration.fallbackBaseURL)
 
         AppConfiguration.setBaseURL(URL(string: "https://api.shelfcase.test"))
         XCTAssertEqual(AppConfiguration.baseURL.absoluteString, "https://api.shelfcase.test")
